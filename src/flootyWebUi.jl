@@ -106,8 +106,8 @@ end
 "`Base.@kwdef` configuration for the terminal UI window."
 Base.@kwdef mutable struct TerminalUiConfig
     cmd::Cmd = defaultTerminalCmd()
-    width::Int = 1100
-    height::Int = 750
+    width::Int = 1280
+    height::Int = 860
     # CHAT-ONLY boot: no terminal tab on load — the conversation takes the window,
     # and the first assistant prompt (or the agent's newTerminal action) spawns the
     # terminal session. Off by default so probes still get a session to adopt.
@@ -151,6 +151,32 @@ activeTerminalIds() = lock(() -> collect(keys(ACTIVE_TERMINALS)), terminalRegist
 
 "Collected output text for one terminal (concatenated pushed chunks)."
 collectedText(entry::TerminalEntry) = lock(() -> join(entry.collected), entry.lock)
+
+"""
+    collectedTailText(entry; maxBytes = 262144) :: String
+
+The last `maxBytes` of the collected output. The `terminal_tail` debug view only
+needs the recent tail; joining + escaping the entire buffer (up to
+`COLLECTED_MAX_CHUNKS` chunks) on the UI thread was avoidable main-thread work.
+"""
+function collectedTailText(entry::TerminalEntry; maxBytes::Integer = 262144)
+    return lock(entry.lock) do
+        chunks = entry.collected
+        isempty(chunks) && return ""
+        total = sum(length, chunks)
+        total <= maxBytes && return join(chunks)
+        # Include whole chunks from the end while they fit in the budget.
+        keep = maxBytes
+        start = length(chunks)
+        while start > 1 && keep >= length(chunks[start - 1])
+            keep -= length(chunks[start - 1])
+            start -= 1
+        end
+        joined = join(chunks[start:end])
+        # A single oversized chunk can still exceed the budget: keep its tail.
+        length(joined) <= maxBytes ? joined : joined[(length(joined) - maxBytes + 1):end]
+    end
+end
 
 """
     shadowLines(entry) :: Vector{String}
@@ -341,6 +367,11 @@ const CHANNEL_PORT = Ref(0)
 # the eval path. A channel that never carried anything is NOT stale: it is
 # simply waiting for its first output.
 const CHANNEL_STALE_S = 3.0
+# Credit window: the page ACKs bytes as it consumes them. When more than this
+# many bytes are in flight (sent but unacked) the client is behind — drop the
+# push (the live-flush coalescer retries on its next tick) instead of letting a
+# synchronous socket write block the reader task or the queue grow without bound.
+const CHANNEL_CREDIT_BYTES = 8 << 20  # 8 MiB
 
 "Encode one channel frame."
 function encode_channel_frame(type::UInt8, termId::UInt16, payload::Vector{UInt8})
@@ -456,6 +487,7 @@ function handle_channel_connection!(ws::HTTP.WebSockets.WebSocket)
                 isempty(payload) && continue
                 try
                     writeToPty(entry.pty, payload; source = :user)
+                    _fire_session_input_hooks!(entry, payload)
                 catch e
                     @debug "flootyWebUi: channel input write failed" id exception = e
                 end
@@ -523,6 +555,11 @@ function pushOutputToChannel(id::AbstractString, text::AbstractString)
         unbind_channel!(id)
         return false
     end
+    # Credit gate: if the page has not ACKed enough, it is behind. Skip this push
+    # so we never block a synchronous send on a slow client or grow memory; the
+    # coalescer will retry with newer output.
+    inflight = binding.offset - binding.acked
+    inflight > CHANNEL_CREDIT_BYTES && return false
     bytes = Vector{UInt8}(codeunits(String(text)))
     payload = Vector{UInt8}(undef, 8 + length(bytes))
     offset = lock(CHANNEL_LOCK) do
@@ -729,6 +766,23 @@ const OWNERSHIP_IDS = IdDict{ReplSession,String}()
 const OWNERSHIP_SESSIONS_LOCK = ReentrantLock()
 const ACTIVE_OWNERSHIP = Ref{Union{Nothing,ReplSession}}(nothing)
 const ACTIVE_OWNERSHIP_ID = Ref{String}("")
+const SESSION_INPUT_HOOKS = Vector{Function}()
+addSessionInputHook!(f::Function) = push!(SESSION_INPUT_HOOKS, f)
+function fireSessionInputHooks!(id::AbstractString, bytes::Vector{UInt8})
+    isempty(id) && return nothing
+    for f in copy(SESSION_INPUT_HOOKS)
+        try
+            f(String(id), bytes)
+        catch err
+            @debug "flootyWebUi: session input hook failed" exception = err
+        end
+    end
+    return nothing
+end
+function _fire_session_input_hooks!(entry, bytes::Vector{UInt8})
+    id = try String(entry.id) catch; "" end
+    fireSessionInputHooks!(id, bytes)
+end
 
 "Route ownership actions to the session bound to terminal id (tab focus)."
 function setActiveOwnershipSession(id::AbstractString)
@@ -963,12 +1017,15 @@ const AGENT_CHAT_ONLY_HANDLER = Ref{Union{Nothing,Function}}(nothing)
 # The app's ROOT chat session id (the page tags chat-only events with it) and the
 # interaction reporter the page calls for typing/pause traces.
 const CHAT_SESSION_PROVIDER = Ref{Union{Nothing,Function}}(nothing)
-const CHAT_INTERACTION_HANDLER = Ref{Union{Nothing,Function}}(nothing)
 # New chat session (child or root) requested from the session-type chooser.
-const NEW_CHAT_HANDLER = Ref{Union{Nothing,Function}}(nothing)
-const CHAT_CLOSE_HANDLER = Ref{Union{Nothing,Function}}(nothing)
-const NEW_BROWSER_HANDLER = Ref{Union{Nothing,Function}}(nothing)
-const BROWSER_NAV_HANDLER = Ref{Union{Nothing,Function}}(nothing)
+const SETTINGS_FILE = Ref{AbstractString}(joinpath(homedir(), ".flooty", "settings.json"))
+const WEBVIEW_HOOKS = Ref{Vector{Function}}(Function[])
+const DEFAULT_SETTINGS = Dict("blur" => 12, "gain" => 1.0, "scrim" => 0.55,
+                              "saturation" => 1.1, "wallOpacity" => 1.0,
+                              "uiOpacity" => 1.0, "grain" => 0.05)
+# In-memory settings cache so flootySettingsLoad never hits disk on the UI thread.
+const SETTINGS_CACHE = Ref{Union{Nothing,Dict{String,Any}}}(nothing)
+const SETTINGS_CACHE_LOCK = ReentrantLock()
 # Separate controller for the AMBIENT MONITOR's model: the monitor is a different
 # workload (short, frequent, cheap) and deserves its own choice.
 const AGENT_MONITOR_SELECTOR = Ref{Union{Nothing,Function}}(nothing)
@@ -981,39 +1038,15 @@ function addChatSessionProvider!(f::Function)
     return nothing
 end
 
-"Install the chat-interface interaction reporter: `f(session_id, kind, text, idle_s)`."
-function addChatInteractionHandler!(f::Function)
-    CHAT_INTERACTION_HANDLER[] = f
-    return nothing
-end
-
 "Install the chat-only responder: `f(wv, text, tab) -> Bool`."
 function addChatOnlyHandler!(f::Function)
     AGENT_CHAT_ONLY_HANDLER[] = f
     return nothing
 end
 
-"Register `f(parent_id, name, root::Bool)` to create a ChatSession."
-function addNewChatHandler!(f::Function)
-    NEW_CHAT_HANDLER[] = f
-    return nothing
-end
-
-"Register `f(session_id) -> closed_ids` to close a ChatSession subtree."
-function addChatCloseHandler!(f::Function)
-    CHAT_CLOSE_HANDLER[] = f
-    return nothing
-end
-
-"Register `f(parent_id, url, name)` to create a BrowserSession."
-function addNewBrowserHandler!(f::Function)
-    NEW_BROWSER_HANDLER[] = f
-    return nothing
-end
-
-"Register `f(session_id, url)` to sync a user-typed browser URL."
-function addBrowserNavigateHandler!(f::Function)
-    BROWSER_NAV_HANDLER[] = f
+"Register `f(wv)` for feature-owned bindings on a freshly created UI webview."
+function addWebviewHook!(f::Function)
+    push!(WEBVIEW_HOOKS[], f)
     return nothing
 end
 
@@ -1091,7 +1124,11 @@ function _providerGroupJson(groups)::String
     parts = String[]
     for g in groups
         models = join(["\"$(escapeJsString(String(m)))\"" for m in g.models], ",")
-        push!(parts, "{\"name\":\"" * escapeJsString(String(g.name)) * "\",\"models\":[" * models * "]}")
+        statusObj = isdefined(g, :status) ? getproperty(g, :status) : Dict{String,String}()
+        statusStr = isempty(statusObj) ? "" :
+            ",\"status\":{" * join(["\"$(escapeJsString(String(k)))\":\"$(escapeJsString(String(v)))\""
+                for (k, v) in sort!(collect(statusObj); by = first)], ",") * "}"
+        push!(parts, "{\"name\":\"" * escapeJsString(String(g.name)) * "\",\"models\":[" * models * "]" * statusStr * "}")
     end
     return ",\"providers\":[" * join(parts, ",") * "]"
 end
@@ -1228,6 +1265,7 @@ nothing from it. Every other event is forwarded to the original implementation
 untouched. Idempotent.
 """
 function installEditingKeyHandler!()
+    Sys.isapple() || return nothing
     _COPY_HOOK_IMP[] != C_NULL && return nothing
     cls = ccall(:objc_getClass, Ptr{Cvoid}, (Cstring,), "NSApplication")
     cls == C_NULL && return nothing
@@ -1768,6 +1806,31 @@ function pushAgentEventToWindow(wv, ev::AbstractAgentEvent)
     return nothing
 end
 
+"""
+    refreshModelPickersUi(wv) -> nothing
+
+Ask the page to re-fetch and re-render the model pickers. Called when P2P
+membership or the reachable model set changes, so the list tracks live peers
+instead of a startup snapshot. No-op when `wv` is not a Flooty page.
+"""
+function refreshModelPickersUi(wv)
+    wv === nothing && return nothing
+    script = "if (typeof window.flootyRefreshAgentModels === 'function') " *
+             "window.flootyRefreshAgentModels();"
+    try
+        Webviews.dispatch(wv) do
+            try
+                Webviews.eval!(wv, script)
+            catch e2
+                @debug "flootyWebUi: model picker refresh failed" exception = e2
+            end
+        end
+    catch e
+        @debug "flootyWebUi: refreshModelPickersUi failed" exception = e
+    end
+    return nothing
+end
+
 "JSON payload for `ev`, in the exact shape `window.handleAgentEvent` accepts."
 agentEventPayload(ev::AgentTextEvent) =
     "{\"kind\":\"text\",\"text\":\"" * escapeJsString(ev.text) * "\"}"
@@ -2066,7 +2129,7 @@ function registerAdoptedSession!(sess;
                           false, nothing, nothing, false, String[], "", nothing,
                           0.0,     # lastLiveFlush
                           ShadowTerminal.ShadowTerm(ptyWinsize(sess.pty)[2], ptyWinsize(sess.pty)[1]),
-                          Channel{String}(), 0, 0, nothing, ReentrantLock())
+                          Channel{String}(Inf), 0, 0, nothing, ReentrantLock())
     startShadowWorker!(entry)
     lock(terminalRegistryLock) do
         ACTIVE_TERMINALS[id] = entry
@@ -2080,6 +2143,14 @@ function registerAdoptedSession!(sess;
     isempty(existing) || try
         enqueueShadow!(entry, existing)
     catch
+    end
+    # CREATED tabs are still waiting for the page's begin_live handshake. Buffer
+    # the existing screen there instead of sending it synchronously from this
+    # (main) thread; a large SSH banner or a busy socket would freeze the UI.
+    if replay && !isempty(existing)
+        lock(entry.lock) do
+            push!(entry.pendingDisplay, scrubSentinelLines(existing))
+        end
     end
     # Forward all future chunks to the window while the entry lives. Explicit
     # closure (not do-block): addOutputTap!'s signature is (sess, tap).
@@ -2133,17 +2204,8 @@ function registerAdoptedSession!(sess;
     lock(terminalRegistryLock) do
         ADOPTED_TAPS[id] = () -> removeOutputTap!(sess, tap)
     end
-    # Created-tab path: the page opened this tab BEFORE terminal_create ran,
-    # so everything the child printed while startReplSession waited for the
-    # idle prompt (banner + the prompt itself) exists ONLY in the tail. Push
-    # it now — after the tap is live — or the pane starts BLANK with the
-    # cursor on an empty line below an invisible prompt. (Pushed as display
-    # text via the regular output channel; `collected` already holds it.)
-    if replay
-        wv0 = terminalUiWebview[]
-        wv0 === nothing ||
-            pushOutputToWindow(wv0, id, scrubSentinelLines(existing))
-    end
+    # Existing display text is already in `pendingDisplay` for created tabs;
+    # `terminal_begin_live` will deliver it in order with later output.
     # Exit notification duty the old bare-PTY pump performed: watch for PTY
     # closure and fire the page's handleTerminalExit exactly once.
     entry.pumpTask = @async begin
@@ -2234,7 +2296,14 @@ function handleTerminalCreate(cmd::Cmd = defaultTerminalCmd();
                               remote::AbstractString = "")
     sess = startReplSession(cmd; rows = rows, cols = cols, waitPrompt = false)
     id, _entry = registerAdoptedSession!(sess; replay = true, tab = tab, focus = focus)
-    runSessionTerminalHooks!(sess; parent_id = parent_id, kind = kind, remote = remote)
+    # Session-tree insertion, workspace wiring, monitors, and agent startup can
+    # scan tails or touch the workspace. None of that should run on the UI
+    # thread while the user is waiting to type in the new tab.
+    @async try
+        runSessionTerminalHooks!(sess; parent_id = parent_id, kind = kind, remote = remote)
+    catch err
+        @debug "flootyWebUi: async session-terminal hooks failed" exception = err
+    end
     @info "flootyWebUi: terminal created (session-backed)" id pid = sess.pty.pid
     @async begin
         try
@@ -2272,6 +2341,7 @@ function handleTerminalInput(id::String, input::Union{AbstractString, Vector{UIn
     bytes = input isa AbstractString ? Vector{UInt8}(codeunits(input)) : input
     ok = try
         writeToPty(entry.pty, bytes; source = :user)
+        _fire_session_input_hooks!(entry, bytes)
         true
     catch e
         @debug "flootyWebUi: handleTerminalInput failed" id exception = e
@@ -2305,15 +2375,18 @@ Resize the PTY window size (child receives SIGWINCH). Returns true on success.
 function handleTerminalResize(id::String, rows::Integer, cols::Integer)
     entry = getEntry(id)
     entry === nothing && return false
-    ok = try
-        resizePty!(entry.pty, Int(rows), Int(cols))
-        shadowResize!(entry, Int(cols), Int(rows))
-        true
-    catch e
-        @debug "flootyWebUi: handleTerminalResize failed" id exception = e
-        false
+    # Resize runs off the main thread: resizePty! takes the PTY write lock and
+    # shadowResize! takes the shadow-model lock. A maximize/drag while an SSH
+    # session is writing can hold either, which froze the whole Julia UI.
+    @async begin
+        try
+            resizePty!(entry.pty, Int(rows), Int(cols))
+            shadowResize!(entry, Int(cols), Int(rows))
+        catch e
+            @debug "flootyWebUi: handleTerminalResize failed" id exception = e
+        end
     end
-    return ok
+    return true
 end
 
 """
@@ -2372,7 +2445,10 @@ function handleTerminalKill(id::String; force = false)
         ACTIVE_OWNERSHIP_ID[] = ""
     end
     clearSplitChild!(id)
-    try
+    # closePty! can block ~4s reaping a wedged child (grace SIGTERM then SIGKILL).
+    # Reap off the UI thread so the kill returns immediately; bookkeeping above and
+    # below is fast and already done.
+    Threads.@spawn try
         closePty!(entry.pty)
     catch e
         @debug "flootyWebUi: closePty! failed during kill" id exception = e
@@ -2614,11 +2690,53 @@ const _appTerminatePolicyImp = @cfunction(
 
 const _appTerminatePolicyPatched = Ref(false)
 
+# Webviews services the Julia scheduler from a 30 Hz `NSTimer` on the main
+# thread. Every async handoff on the typing path therefore waits for the next
+# tick (up to 33 ms): websocket input -> PTY write, PTY read -> live push, and
+# the push itself. A keystroke echo crossed four ticks (~130 ms). Re-schedule
+# the pump at 2 ms; the selector and target are already installed by Webviews.
+const TASK_PUMP_INTERVAL_S = 0.002
+
+"""
+    installFastTaskPump!() -> Bool
+
+Replace Webviews' 30 Hz Julia-task pump with one at [`TASK_PUMP_INTERVAL_S`].
+Returns false when the platform timer is not available (non-Apple backends or
+a Webviews version that stopped parking the pump in `PLATFORM.timer_ptr`).
+"""
+function installFastTaskPump!()
+    Sys.isapple() || return false
+    platform = try
+        Webviews.PlatformImpl.PLATFORM
+    catch
+        return false
+    end
+    timer = platform.timer_ptr
+    timer == C_NULL && return false
+    app = ccall(:objc_msgSend, Ptr{Cvoid}, (Ptr{Cvoid}, Ptr{Cvoid}),
+                ccall(:objc_getClass, Ptr{Cvoid}, (Cstring,), "NSApplication"),
+                ccall(:sel_registerName, Ptr{Cvoid}, (Cstring,), "sharedApplication"))
+    fresh = ccall(:objc_msgSend, Ptr{Cvoid},
+                  (Ptr{Cvoid}, Ptr{Cvoid}, Cdouble, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Bool),
+                  ccall(:objc_getClass, Ptr{Cvoid}, (Cstring,), "NSTimer"),
+                  ccall(:sel_registerName, Ptr{Cvoid}, (Cstring,),
+                        "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:"),
+                  TASK_PUMP_INTERVAL_S, app,
+                  ccall(:sel_registerName, Ptr{Cvoid}, (Cstring,), "webviewsjlYielder:"),
+                  C_NULL, true)
+    fresh == C_NULL && return false
+    invalidate = ccall(:sel_registerName, Ptr{Cvoid}, (Cstring,), "invalidate")
+    ccall(:objc_msgSend, Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}), timer, invalidate)
+    platform.timer_ptr = fresh
+    return true
+end
+
 """
 Replace WebviewAppDelegate's broken applicationShouldTerminateAfterLast-
 WindowClosed: IMP (once). The class exists right after Webviews' __init__.
 """
 function ensureAppTerminatePolicy!()
+    Sys.isapple() || return nothing
     _appTerminatePolicyPatched[] && return nothing
     cls = ccall(:objc_getClass, Ptr{Cvoid}, (Cstring,), "WebviewAppDelegate")
     if cls != C_NULL
@@ -2676,6 +2794,7 @@ end
 
 "Install the sendEvent: logger once (no-op unless FLOOTY_EVENT_LOG=1)."
 function installSendEventProbe!()
+    Sys.isapple() || return nothing
     get(ENV, "FLOOTY_EVENT_LOG", "") != "1" && return nothing
     _sendEventOrigImp[] != C_NULL && return nothing
     cls = ccall(:objc_getClass, Ptr{Cvoid}, (Cstring,), "NSApplication")
@@ -2713,6 +2832,7 @@ prevents the timer from existing at all; loop shutdown is handled entirely
 by our explicit destroy->terminate chain.
 """
 function ensureScheduleCheckNoop!()
+    Sys.isapple() || return nothing
     _scheduleCheckNoopDone[] && return nothing
     cls = ccall(:objc_getClass, Ptr{Cvoid}, (Cstring,), "NSApplication")
     cls == C_NULL && return nothing
@@ -2790,6 +2910,7 @@ window closes reach windowWillClose: and can end run(wv)'s loop. Call once
 right after the Webview is constructed (see launchTerminalUI).
 """
 function installFlootyWindowDelegate!(wv)
+    Sys.isapple() || return nothing
     win = try
         Webviews.window_handle(wv)::Ptr{Cvoid}
     catch
@@ -2812,8 +2933,199 @@ function installFlootyWindowDelegate!(wv)
     return nothing
 end
 
+const _flootyDragEnteredOriginal = Ref{Ptr{Cvoid}}(C_NULL)
+const _flootyDragUpdatedOriginal = Ref{Ptr{Cvoid}}(C_NULL)
+const _flootyDragExitedOriginal = Ref{Ptr{Cvoid}}(C_NULL)
+const _flootyPerformDropOriginal = Ref{Ptr{Cvoid}}(C_NULL)
+const _flootyDragMskNone = Culong(0)
+const _flootyDragMskCopy = Culong(1)
+
+"Sel wrapper for the drag destination selectors."
+_sel(name::String) = ccall(:sel_registerName, Ptr{Cvoid}, (Cstring,), name)
+
+function _nsString(s::AbstractString)::Ptr{Cvoid}
+    cls = ccall(:objc_getClass, Ptr{Cvoid}, (Cstring,), "NSString")
+    ccall(:objc_msgSend, Ptr{Cvoid}, (Ptr{Cvoid}, Ptr{Cvoid}, Cstring),
+          cls, _sel("stringWithUTF8String:"), String(s))
+end
+
+function _classArray(object::Ptr{Cvoid})::Ptr{Cvoid}
+    cls = ccall(:objc_getClass, Ptr{Cvoid}, (Cstring,), "NSArray")
+    ccall(:objc_msgSend, Ptr{Cvoid}, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),
+          cls, _sel("arrayWithObject:"), object)
+end
+
+function _registerDraggingTypes!(view::Ptr{Cvoid})
+    view == C_NULL && return nothing
+    arr = _classArray(_nsString("public.file-url"))
+    ccall(:objc_msgSend, Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),
+          view, _sel("registerForDraggedTypes:"), arr)
+    return nothing
+end
+
+function _draggingURLs(sender::Ptr{Cvoid})::Vector{String}
+    out = String[]
+    sender == C_NULL && return out
+    try
+        pb = ccall(:objc_msgSend, Ptr{Cvoid}, (Ptr{Cvoid}, Ptr{Cvoid}),
+                   sender, _sel("draggingPasteboard"))
+        pb == C_NULL && return out
+        nsurlCls = ccall(:objc_getClass, Ptr{Cvoid}, (Cstring,), "NSURL")
+        classes = _classArray(nsurlCls)
+        urls = ccall(:objc_msgSend, Ptr{Cvoid},
+                     (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),
+                     pb, _sel("readObjectsForClasses:options:"), classes, C_NULL)
+        urls == C_NULL && return out
+        count = ccall(:objc_msgSend, Culong, (Ptr{Cvoid}, Ptr{Cvoid}),
+                      urls, _sel("count"))
+        for index in 0:count - 1
+            url = ccall(:objc_msgSend, Ptr{Cvoid},
+                        (Ptr{Cvoid}, Ptr{Cvoid}, Culong),
+                        urls, _sel("objectAtIndex:"), Culong(index))
+            url == C_NULL && continue
+            nsString = ccall(:objc_msgSend, Ptr{Cvoid}, (Ptr{Cvoid}, Ptr{Cvoid}),
+                             url, _sel("path"))
+            nsString == C_NULL && continue
+            cstr = ccall(:objc_msgSend, Ptr{Cchar}, (Ptr{Cvoid}, Ptr{Cvoid}),
+                         nsString, _sel("UTF8String"))
+            cstr == C_NULL && continue
+            path = String(unsafe_string(cstr))
+            isempty(path) && continue
+            push!(out, path)
+        end
+    catch err
+        @debug "flootyWebUi: drag URL read failed" exception = err
+    end
+    return out
+end
+
+function _draggingHasFileURLs(sender::Ptr{Cvoid})::Bool
+    !isempty(_draggingURLs(sender))
+end
+
+function _flootyDraggingEntered(_self::Ptr{Cvoid}, _cmd::Ptr{Cvoid}, sender::Ptr{Cvoid})
+    paths = _draggingURLs(sender)
+    @info "flooty drag entered" paths
+    if !isempty(paths)
+        return _flootyDragMskCopy
+    end
+    if _flootyDragEnteredOriginal[] != C_NULL
+        return ccall(_flootyDragEnteredOriginal[], Culong,
+                     (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}), _self, _cmd, sender)
+    end
+    return _flootyDragMskNone
+end
+
+function _flootyDraggingUpdated(_self::Ptr{Cvoid}, _cmd::Ptr{Cvoid}, sender::Ptr{Cvoid})
+    paths = _draggingURLs(sender)
+    if !isempty(paths)
+        return _flootyDragMskCopy
+    end
+    if _flootyDragUpdatedOriginal[] != C_NULL
+        return ccall(_flootyDragUpdatedOriginal[], Culong,
+                     (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}), _self, _cmd, sender)
+    end
+    return _flootyDragMskNone
+end
+
+function _flootyDraggingExited(_self::Ptr{Cvoid}, _cmd::Ptr{Cvoid}, sender::Ptr{Cvoid})
+    if _flootyDragExitedOriginal[] != C_NULL
+        ccall(_flootyDragExitedOriginal[], Cvoid,
+              (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}), _self, _cmd, sender)
+    end
+    return nothing
+end
+
+function _jitterPathPayload(paths::Vector{String})::String
+    payload = Dict("paths" => paths)
+    return JSON.json(payload)
+end
+
+function _pushWorkspaceDrop!(wv, paths::Vector{String})
+    isempty(paths) && return nothing
+    @info "flooty workspace native drop push" paths
+    payload = _jitterPathPayload(paths)
+    script = "window.handleWorkspaceNativeDrop && window.handleWorkspaceNativeDrop(" * payload * ".paths);"
+    try
+        Webviews.dispatch(wv) do
+            try
+                Webviews.eval!(wv, script)
+            catch err
+                @debug "flootyWebUi: native drop push failed" exception = err
+            end
+        end
+    catch err
+        @debug "flootyWebUi: native drop dispatch failed" exception = err
+    end
+    return nothing
+end
+
+function _flootyPerformDragOperation(_self::Ptr{Cvoid}, _cmd::Ptr{Cvoid}, sender::Ptr{Cvoid})
+    active = try
+        wv = terminalUiWebview[]
+        wv === nothing ? nothing : wv
+    catch
+        nothing
+    end
+    paths = _draggingURLs(sender)
+    @info "flooty drop performed" paths
+    if !isempty(paths)
+        active === nothing || _pushWorkspaceDrop!(active, paths)
+        active === nothing && @info "flooty drop dropped on no active window"
+        return true
+    end
+    if _flootyPerformDropOriginal[] != C_NULL
+        return ccall(_flootyPerformDropOriginal[], Bool,
+                     (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}), _self, _cmd, sender)
+    end
+    return false
+end
+
+"Install native file-url drag handling on the webview's NSView."
+function installWorkspaceNativeDrag!(wv)
+    win = try
+        Webviews.window_handle(wv)::Ptr{Cvoid}
+    catch
+        return nothing
+    end
+    win == C_NULL && return nothing
+    contentView = ccall(:objc_msgSend, Ptr{Cvoid}, (Ptr{Cvoid}, Ptr{Cvoid}),
+                        win, _sel("contentView"))
+    contentView == C_NULL && return nothing
+    _registerDraggingTypes!(contentView)
+    cls = ccall(:objc_getClass, Ptr{Cvoid}, (Cstring,), "WKWebView")
+    cls == C_NULL && (cls = ccall(:objc_getClass, Ptr{Cvoid}, (Cstring,), "NSView"))
+    cls == C_NULL && return nothing
+    methods = (
+        ("draggingEntered:", @cfunction(_flootyDraggingEntered, Culong,
+            (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid})), "L@:@", _flootyDragEnteredOriginal),
+        ("draggingUpdated:", @cfunction(_flootyDraggingUpdated, Culong,
+            (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid})), "L@:@", _flootyDragUpdatedOriginal),
+        ("draggingExited:", @cfunction(_flootyDraggingExited, Cvoid,
+            (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid})), "v@:@", _flootyDragExitedOriginal),
+        ("performDragOperation:", @cfunction(_flootyPerformDragOperation, Bool,
+            (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid})), "B@:@", _flootyPerformDropOriginal)
+    )
+    for (selector, imp, typeSig, slot) in methods
+        sel = _sel(selector)
+        existing = ccall(:class_getInstanceMethod, Ptr{Cvoid},
+                         (Ptr{Cvoid}, Ptr{Cvoid}), cls, sel)
+        if existing == C_NULL
+            ccall(:class_addMethod, Bool, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Cstring),
+                  cls, sel, imp, typeSig)
+            continue
+        end
+        orig = ccall(:method_getImplementation, Ptr{Cvoid}, (Ptr{Cvoid},),
+                     existing)
+        slot[] = orig
+        ccall(:class_replaceMethod, Ptr{Cvoid}, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Cstring),
+              cls, sel, imp, typeSig)
+    end
+    return nothing
+end
+
 """
-    openTerminalWindow(url; width=1100, height=750, title="Flooty Terminal")
+    openTerminalWindow(url; width=1280, height=860, title="Flooty Terminal")
 
 Open a NATIVE window (a WKWebView on macOS) showing `url`.
 
@@ -2826,7 +3138,7 @@ makes the WKWebView first responder once the loop is running.
 
 Returns the window handle (a `Webviews.Webview`).
 """
-function openTerminalWindow(url::AbstractString; width::Int=1100, height::Int=750,
+function openTerminalWindow(url::AbstractString; width::Int=1280, height::Int=860,
                             title::AbstractString="Flooty Terminal")
     # Webviews v1.2.0 ships a broken applicationShouldTerminateAfterLast-
     # WindowClosed (calls an undefined `_terminate`); patch it before the
@@ -3098,7 +3410,7 @@ function registerTerminalBindings!(wv)
             tab = jsonStr(payload, :tab)
             focus = jsonBool(payload, :focus, true)
             parent_id = jsonStr(payload, :parent_session)
-            kind = Symbol(jsonStr(payload, :kind) == "ssh" ? :ssh : :terminal)
+            kind = :terminal
             remote = jsonStr(payload, :remote)
             jsonCreated(handleTerminalCreate(cmd; rows = rows, cols = cols,
                                              tab = tab, focus = focus,
@@ -3245,7 +3557,64 @@ function registerTerminalBindings!(wv)
         jsonOk()
     end
 
+    # Computer-use-callable focus: activate the app and make the window key.
+    Webviews.bind(wv, "flootyFocusWindow") do _
+        try
+            Webviews.dispatch(wv) do
+                ensureWindowFocus!(wv)
+                nothing
+            end
+        catch err
+            @debug "flootyWebUi: focusWindow failed" exception = err
+        end
+        jsonOk()
+    end
+
+    # Drop tracer: always @info so the user can see what the page does with a drop.
+    Webviews.bind(wv, "flootyFileDrop") do args
+        msg = join([String(a) for a in args], " ")
+        @info string("[ui-drop] ", msg)
+        return jsonOk()
+    end
+
+    Webviews.bind(wv, "computerUseResult") do args
+        resp = try
+            payload = jsonArgs(args)
+            id = String(get(payload, :id, get(payload, "id", "")))
+            println("computer-use: bind entered id=", id, " payload_type=", typeof(payload)); flush(stdout)
+            ch = pop!(COMPUTER_USE_PENDING, id, nothing)
+            println("computer-use: popped pending id=", id, " ch_type=", ch === nothing ? "nothing" : typeof(ch)); flush(stdout)
+            if ch !== nothing
+                @info "computer-use: result arrived" id
+                put!(ch, payload)
+                println("computer-use: put! done"); flush(stdout)
+            else
+                @info "computer-use: result for unknown id" id
+            end
+            jsonOk()
+        catch err
+            @error "flootyWebUi: computerUseResult failed" exception = err
+            errorJson(sprint(showerror, err))
+        end
+        resp
+    end
+
     # Frontend debug channel: mirrors page-side diagnostics to stdout.
+    Webviews.bind(wv, "flootyTabFocused") do args
+        payload = jsonArgs(args)
+        id = jsonStr(payload, :terminal_id)
+        isempty(id) && return jsonOk()
+        sess = setActiveOwnershipSession(id)
+        sess === nothing && return jsonOk()
+        try
+            owner = currentState(sess.control) == :user ? "user" : "agent"
+            pushOwnershipToWindow(wv, owner; reason = "focus", sessionId = id)
+        catch err
+            @debug "flootyWebUi: focus ownership report failed" exception = err
+        end
+        return jsonOk()
+    end
+
     Webviews.bind(wv, "flootyDebug") do args
         msg = args isa Tuple && !isempty(args) ? String(args[1]) : ""
         @debug string("[ui-debug] ", msg)
@@ -3307,122 +3676,14 @@ function registerTerminalBindings!(wv)
     # transition of some other tab.
     # CHAT INTERFACE traces: the page reports submit / typing / pause events for the
     # chat window. Only pauses are model-worthy (the app gates them by cooldown).
-    Webviews.bind(wv, "flootyChatInteraction") do args
-        resp = try
-            payload = jsonArgs(args)
-            sid = jsonStr(payload, :session_id)
-            kind = jsonStr(payload, :kind)
-            text = jsonStr(payload, :text)
-            idle = Float64(jsonInt(payload, :idle_ms, 0)) / 1000.0
-            handler = CHAT_INTERACTION_HANDLER[]
-            if isempty(sid) || isempty(kind)
-                errorJson("missing session_id or kind")
-            elseif handler === nothing
-                errorJson("no chat interaction handler")
-            else
-                Base.invokelatest(handler, sid, kind, text, idle)
-                jsonOk()
-            end
-        catch err
-            @error "flootyWebUi: flootyChatInteraction failed" exception = err
-            errorJson(sprint(showerror, err))
-        end
-        resp
-    end
-
-    Webviews.bind(wv, "flootyTabFocused") do args
-        payload = jsonArgs(args)
-        id = jsonStr(payload, :terminal_id)
-        isempty(id) && return jsonOk()
-        sess = setActiveOwnershipSession(id)
-        sess === nothing && return jsonOk()
-        try
-            owner = currentState(sess.control) == :user ? "user" : "agent"
-            pushOwnershipToWindow(wv, owner; reason = "focus", sessionId = id)
-        catch err
-            @debug "flootyWebUi: focus ownership report failed" exception = err
-        end
-        return jsonOk()
-    end
-
-    # Warp-style assist input: submitting the assist box is how the user TALKS
-    # TO THE AGENT while owning the pane. The text queues as intent, ownership
-    # flips back to :agent (submitting IS handing control over), and a paused
-    # loop wakes up to read it.
-    Webviews.bind(wv, "flootyAssistSubmit") do args
-        payload = jsonArgs(args)
-        text = jsonStr(payload, :text)
-        isempty(strip(text)) && return errorJson("empty assist prompt")
-        # The focused pane's SESSION (the page names it); without a name the
-        # ACTIVE session is used (legacy).
-        sess = ownershipSession(jsonStr(payload, :terminal_session_id))
-        # A CHAT session prompt carries its session id explicitly: it must reach
-        # the chat-only responder even when a terminal tab exists elsewhere.
-        chat_sid = jsonStr(payload, :session_id)
-        if !isempty(chat_sid)
-            handler = AGENT_CHAT_ONLY_HANDLER[]
-            if handler !== nothing
-                try
-                    Base.invokelatest(handler, wv, String(text),
-                                      jsonStr(payload, :tab), String(chat_sid))
-                    return jsonOk()
-                catch err
-                    @error "flootyWebUi: chat session handler failed" exception = err
-                end
-            end
-        end
-        if sess === nothing
-            # CHAT-ONLY: no terminal exists. Let the app answer conversationally
-            # (it owns the model and the thread); only when no handler is
-            # installed (a bare UI process) queue for the next adopted session.
-            handler = AGENT_CHAT_ONLY_HANDLER[]
-            if handler !== nothing
-                try
-                    Base.invokelatest(handler, wv, String(text),
-                                      jsonStr(payload, :tab), String(chat_sid))
-                    return jsonOk()
-                catch err
-                    @error "flootyWebUi: chat-only handler failed" exception = err
-                end
-            end
-            pushPendingAssist!(jsonStr(payload, :tab), text)
-            @debug string("[assist] queued for the next session: ", first(strip(text), 80))
-            return jsonOk()
-        end
-        # Loud hint when this process cannot EVER consume the instruction:
-        # standing agents attach through the session-terminal hook, which is
-        # registered by Flooty's __init__. Without it the prompt sits
-        # queued forever and the model is never called.
-        if isempty(SESSION_TERMINAL_HOOKS)
-            @warn "flootyWebUi: no standing agents attached — this process " *
-                  "never loaded Flooty, so assist prompts queue " *
-                  "unconsumed. Launch via demoAgentUi.jl or agentUi.jl instead."
-        end
-        pushAssistPrompt!(sess, text)
-        @debug string("[assist] prompt queued: ", first(strip(text), 120))
-        # Submitting IS handing the pane back to the agent — THAT session's
-        # agent, not the globally active one.
-        applyOwnershipAction!(:resume, sessionIdFor(sess))
-        pushAgentFeedbackToWindow(wv, "Assist", strip(text), "info";
-                                  sessionId = sessionIdFor(sess))
-        return jsonOk()
-    end
-
-    # Lifecycle probe hook: called by index.html once the DOM + xterm are up
-    # (i.e. from INSIDE the event loop, on the main thread — exactly like
-    # upstream's passing end_test). Returns "autoclose" to make THIS page ask
-    # for a native close itself, or "stay" otherwise. With BOTH
-    # FLOOTY_UI_AUTOCLOSE=1 AND FLOOTY_AGENT_POPUP_PROBE=1 we additionally
-    # push two synthetic feedback popups right here (dispatch+eval!) and set
-    # popupProbe:"1" so the page keeps the window open ~2s to let them render
-    # and acknowledge before closing.
     Webviews.bind(wv, "flootyUiReady") do _
         autoclose = get(ENV, "FLOOTY_UI_AUTOCLOSE", "") == "1"
         popupProbe = get(ENV, "FLOOTY_AGENT_POPUP_PROBE", "") == "1"
-        # Warp-style single-PTY embedding: caller adopts its own session and
-        # the page must NOT spawn its own default terminal.
         cfg = terminalUiConfig[]
-        skipAuto = get(ENV, "FLOOTY_UI_SKIP_AUTOCREATE", "") == "1" || cfg.chatOnly
+        # A typst project only opens when the user explicitly grants a folder
+        # in the workspace panel — never by default.
+        autoTypst = lowercase(get(ENV, "FLOOTY_AUTO_TYPST", "false")) in ("1", "true", "yes")
+        skipAuto = get(ENV, "FLOOTY_UI_SKIP_AUTOCREATE", "") == "1" || cfg.chatOnly || autoTypst
         if popupProbe
             pushAgentFeedbackToWindow(wv, "Flooty Agent",
                 "Monitoring this session. Long-running statements get an insight popup.",
@@ -3435,6 +3696,7 @@ function registerTerminalBindings!(wv)
         autoclose && push!(parts, "\"action\":\"autoclose\"")
         popupProbe && push!(parts, "\"popupProbe\":\"1\"")
         skipAuto && push!(parts, "\"skipAutocreate\":\"1\"")
+        autoTypst && push!(parts, "\"autoSpawnTypst\":\"1\"")
         chatProvider = CHAT_SESSION_PROVIDER[]
         if chatProvider !== nothing
             try
@@ -3472,8 +3734,15 @@ function registerTerminalBindings!(wv)
             elseif isempty(strip(text))
                 errorJson("empty scratch content")
             else
-                bytes = codeunits(text)
-                writeToPty(entry.pty, Vector{UInt8}(bytes); source = :user)
+                bytes = Vector{UInt8}(codeunits(text))
+                # writeToPty sleep-loops up to 10s when the child's input buffer is
+                # full (large paste into a busy child). Do it off the UI thread.
+                Threads.@spawn try
+                    writeToPty(entry.pty, bytes; source = :user)
+                    _fire_session_input_hooks!(entry, bytes)
+                catch err
+                    @error "flootyWebUi: terminal_scratchSubmit write failed" exception = err
+                end
                 jsonOk()
             end
         catch err
@@ -3494,7 +3763,7 @@ function registerTerminalBindings!(wv)
             if entry === nothing
                 errorJson("terminal not found")
             else
-                tail = collectedText(entry)
+                tail = collectedTailText(entry)
                 "{\"success\":true,\"tail\":\"" * escapeJsString(tail) * "\"}"
             end
         catch err
@@ -3548,6 +3817,7 @@ function registerTerminalBindings!(wv)
         tid = payload === nothing ? "" : jsonStr(payload, :terminal_id)
         jsonAgentModelState(Base.invokelatest(agentModelState, String(tid)))
     end
+
     Webviews.bind(wv, "flootySplitCreated") do args
         resp = try
             payload = jsonArgs(args)
@@ -3640,79 +3910,64 @@ function registerTerminalBindings!(wv)
         resp
     end
 
-    Webviews.bind(wv, "flootyNewChildChat") do args
+    Webviews.bind(wv, "flootySettingsLoad") do args
         resp = try
-            payload = jsonArgs(args)
-            handler = NEW_CHAT_HANDLER[]
-            handler === nothing && return errorJson("no chat spawner installed")
-            sess = Base.invokelatest(handler, jsonStr(payload, :parent_id),
-                                     jsonStr(payload, :name), false)
-            jsonOk()
+            # Serve from an in-memory cache; read+parse the file at most once so the
+            # UI thread never hits disk on repeated loads.
+            settings = lock(SETTINGS_CACHE_LOCK) do
+                if SETTINGS_CACHE[] === nothing
+                    f = SETTINGS_FILE[]
+                    loaded = copy(DEFAULT_SETTINGS)
+                    if isfile(f)
+                        try
+                            stored = JSON.parse(read(f, String))
+                            if stored isa Dict
+                                for key in keys(DEFAULT_SETTINGS)
+                                    haskey(stored, key) && (loaded[key] = stored[key])
+                                end
+                            end
+                        catch err
+                            @warn "flootyWebUi: could not read settings; using defaults" exception = err
+                        end
+                    end
+                    SETTINGS_CACHE[] = loaded
+                end
+                copy(SETTINGS_CACHE[])
+            end
+            resp = Dict("success" => true, "settings" => settings)
+            JSON.json(resp)
         catch err
-            @error "flootyWebUi: flootyNewChildChat failed" exception = err
-            errorJson(sprint(showerror, err))
+            @error "flootyWebUi: flootySettingsLoad failed" exception = err
+            errorJson("could not read settings")
         end
         resp
     end
 
-    Webviews.bind(wv, "flootyNewRootChat") do args
+    Webviews.bind(wv, "flootySettingsSave") do args
         resp = try
             payload = jsonArgs(args)
-            handler = NEW_CHAT_HANDLER[]
-            handler === nothing && return errorJson("no chat spawner installed")
-            sess = Base.invokelatest(handler, "", jsonStr(payload, :name), true)
+            candidate = get(payload, :settings, get(payload, "settings", Dict()))
+            settings = copy(DEFAULT_SETTINGS)
+            if candidate isa Dict
+                for key in keys(DEFAULT_SETTINGS)
+                    haskey(candidate, key) && (settings[key] = candidate[key])
+                end
+            end
+            # Update the cache synchronously (fast) so a subsequent load is
+            # consistent; write to disk off the UI thread.
+            lock(SETTINGS_CACHE_LOCK) do
+                SETTINGS_CACHE[] = copy(settings)
+            end
+            Threads.@spawn try
+                mkpath(dirname(SETTINGS_FILE[]))
+                write(SETTINGS_FILE[], JSON.json(settings))
+            catch err
+                @error "flootyWebUi: flootySettingsSave write failed" exception = err
+            end
             jsonOk()
         catch err
-            @error "flootyWebUi: flootyNewRootChat failed" exception = err
-            errorJson(sprint(showerror, err))
-        end
-        resp
-    end
-
-    Webviews.bind(wv, "flootyCloseChat") do args
-        resp = try
-            payload = jsonArgs(args)
-            handler = CHAT_CLOSE_HANDLER[]
-            handler === nothing && return errorJson("no chat closer installed")
-            sid = jsonStr(payload, :session_id)
-            isempty(sid) && return errorJson("missing session_id")
-            closed = Base.invokelatest(handler, sid)
-            JSON.json(Dict("success" => true, "closed" => closed))
-        catch err
-            @error "flootyWebUi: flootyCloseChat failed" exception = err
-            errorJson(sprint(showerror, err))
-        end
-        resp
-    end
-
-    Webviews.bind(wv, "flootyNewBrowserSession") do args
-        resp = try
-            payload = jsonArgs(args)
-            handler = NEW_BROWSER_HANDLER[]
-            handler === nothing && return errorJson("no browser spawner installed")
-            Base.invokelatest(handler, jsonStr(payload, :parent_id),
-                              jsonStr(payload, :url), jsonStr(payload, :name))
-            jsonOk()
-        catch err
-            @error "flootyWebUi: flootyNewBrowserSession failed" exception = err
-            errorJson(sprint(showerror, err))
-        end
-        resp
-    end
-
-    Webviews.bind(wv, "flootyBrowserNavigate") do args
-        resp = try
-            payload = jsonArgs(args)
-            handler = BROWSER_NAV_HANDLER[]
-            handler === nothing && return errorJson("no browser navigator installed")
-            sid = jsonStr(payload, :session_id)
-            url = jsonStr(payload, :url)
-            navigateBrowserWindow!(sid, url)
-            Base.invokelatest(handler, sid, url)
-            jsonOk()
-        catch err
-            @error "flootyWebUi: flootyBrowserNavigate failed" exception = err
-            errorJson(sprint(showerror, err))
+            @error "flootyWebUi: flootySettingsSave failed" exception = err
+            errorJson("could not save settings")
         end
         resp
     end
@@ -3747,9 +4002,47 @@ function registerTerminalBindings!(wv)
         jsonOk()
     end
 
+    for hook in WEBVIEW_HOOKS[]
+        try
+            Base.invokelatest(hook, wv)
+        catch err
+            @error "flootyWebUi: webview hook failed" exception = err
+        end
+    end
     @info "flootyWebUi: terminal bindings registered"
     return wv
 end
+
+const ASSET_MOUNTS = Dict{String,String}()
+
+addAssetMount!(prefix::AbstractString, directory::AbstractString) = (
+    function ()
+        p = strip(String(prefix))
+        isempty(p) || p[1] == '/' || error("asset mount prefix must start with `/`: $prefix")
+        p = endswith(p, "/") ? String(p) : String(p) * "/"
+        d = normpath(abspath(String(directory)))
+        isdir(d) || error("asset mount directory not found: $directory")
+        ASSET_MOUNTS[p] = d
+        p
+    end)()
+removeAssetMount!(prefix::AbstractString) = (
+    function ()
+        p = strip(String(prefix))
+        p = isempty(p) || p[1] != '/' ? String(p) : String(p)
+        p = endswith(p, "/") ? p : String(p) * "/"
+        delete!(ASSET_MOUNTS, String(p))
+        nothing
+    end)()
+assetMountFor(path::AbstractString) = (
+    function ()
+        path = HTTP.unescapeuri(String(path))
+        candidates = sort(collect(keys(ASSET_MOUNTS)), by = length, rev = true)
+        for prefix in candidates
+            path == rstrip(prefix, '/') && return (String(rstrip(prefix, '/')), "index.html", ASSET_MOUNTS[prefix])
+            startswith(path, prefix) && return (prefix, lstrip(path[(length(prefix) + 1):end], '/'), ASSET_MOUNTS[prefix])
+        end
+        nothing
+    end)()
 
 const ASSET_MIME_TYPES = Dict(
     ".html"  => "text/html; charset=utf-8",
@@ -3823,6 +4116,7 @@ function launchInputProbeUI(; width::Int = 700, height::Int = 420)
     Webviews.html!(wv, _INPUT_PROBE_HTML)
     terminalUiWebview[] = wv
     terminalUiRunning[] = true
+    get(ENV, "FLOOTY_COMPUTER_USE", "true") in ("1", "true") && startComputerUseServer!()
     @debug string("[probe] input-probe window launched")
     return wv
 end
@@ -3849,16 +4143,24 @@ function startAssetServer!()
             return HTTP.Response(200, ["Content-Type" => "application/javascript"];
                                  body = body)
         end
-        file = normpath(assetsDir, lstrip(path, '/'))
+        mount = assetMountFor(path)
         notFound = HTTP.Response(404, ["Content-Type" => "text/plain"];
                                  body = "not found")
-        # Path traversal guard: resolved path must stay inside assetsDir.
+        mimeFor = file -> get(ASSET_MIME_TYPES, lowercase(splitext(file)[2]),
+                               "application/octet-stream")
+        if mount !== nothing
+            _, relative, rootDir = mount
+            file = normpath(rootDir, relative)
+            withinAssets = file == rootDir ||
+                           startswith(file, rootDir * Base.Filesystem.path_separator)
+            (withinAssets && isfile(file)) || return notFound
+            return HTTP.Response(200, ["Content-Type" => mimeFor(file), "Cache-Control" => "no-cache"]; body = read(file))
+        end
+        file = normpath(assetsDir, lstrip(path, '/'))
         withinAssets = file == assetsDir ||
                        startswith(file, assetsDir * Base.Filesystem.path_separator)
         (withinAssets && isfile(file)) || return notFound
-        mime = get(ASSET_MIME_TYPES, lowercase(splitext(file)[2]),
-                   "application/octet-stream")
-        return HTTP.Response(200, ["Content-Type" => mime]; body = read(file))
+        return HTTP.Response(200, ["Content-Type" => mimeFor(file), "Cache-Control" => "no-cache"]; body = read(file))
     end
     # With an ephemeral port (0), HTTP's Listener.addr keeps the ORIGINAL port
     # 0 — the really-bound address lives on the inner Base.IOServer socket,
@@ -3913,7 +4215,7 @@ end
 
 """
     launchTerminalUI(; cmd = defaultTerminalCmd(),
-                     width = 1100, height = 750) -> Webviews.Webview
+                     width = 1280, height = 860) -> Webviews.Webview
 
 Open the xterm.js terminal UI in a NATIVE WebView window (WKWebView on macOS)
 and return immediately. The window gets a Dock icon and standard traffic-light
@@ -3931,7 +4233,7 @@ There is deliberately NO polling anywhere: no is_shown loops, no timers.
 Output reaches the page via dispatch+eval! pushes only.
 """
 function launchTerminalUI(; cmd::Cmd = defaultTerminalCmd(),
-                          width::Int = 1100, height::Int = 750,
+                          width::Int = 1280, height::Int = 860,
                           chatOnly::Bool = false)
     terminalUiRunning[] &&
         error("launchTerminalUI: UI already running; call stopTerminalUI() first")
@@ -3943,6 +4245,7 @@ function launchTerminalUI(; cmd::Cmd = defaultTerminalCmd(),
     # WindowClosed: (calls an undefined `_terminate`), so patch it on
     # WebviewAppDelegate (registered in Webviews' __init__, safe anytime).
     ensureAppTerminatePolicy!()
+    installFastTaskPump!()
     installSendEventProbe!()
     # ⌘C/⌘V are ours: in this process WebKit's own copy writes nothing to the
     # pasteboard and its paste reads nothing from it (see handleEditingKey).
@@ -3961,10 +4264,11 @@ function launchTerminalUI(; cmd::Cmd = defaultTerminalCmd(),
                           auto_terminate = true)
     installFlootyWindowDelegate!(wv)
     registerTerminalBindings!(wv)
-    Webviews.navigate!(wv, baseUrl * "index.html")
-
     terminalUiWebview[] = wv
+    installWorkspaceNativeDrag!(wv)
+    Webviews.navigate!(wv, baseUrl * "index.html")
     terminalUiRunning[] = true
+    get(ENV, "FLOOTY_COMPUTER_USE", "true") in ("1", "true") && startComputerUseServer!()
 
     @info "flootyWebUi: terminal UI running" url = baseUrl * "index.html" width height
     @info "flootyWebUi: data channel" port = channelPort
@@ -3996,7 +4300,7 @@ end
 
 """
     runTerminalUI(; cmd = defaultTerminalCmd(),
-                  width = 1100, height = 750, chatOnly = false) -> Nothing
+                  width = 1280, height = 860, chatOnly = false) -> Nothing
 
 Launch the UI (same kwargs as `launchTerminalUI`) and then BLOCK the CALLING
 thread inside Webviews' native NSApplication event loop (`run(wv)`) until the
@@ -4080,7 +4384,7 @@ Create (or focus) a BROWSER tab for a BrowserSession; the page owns the panel
 """
 function addBrowserTabUi(wv, id::AbstractString, name::AbstractString,
                          url::AbstractString; root_id::AbstractString = "",
-                         parent_id::AbstractString = "")::Bool
+                         parent_id::AbstractString = "", open_native::Bool = true)::Bool
     wv === nothing && return false
     try
         Webviews.dispatch(wv) do
@@ -4093,7 +4397,9 @@ function addBrowserTabUi(wv, id::AbstractString, name::AbstractString,
         end
         # The panel is only an iframe; many sites refuse it. Give the session
         # a real top-level WKWebView window as well.
-        openBrowserWindow!(String(id), String(url); name = String(name))
+        open_native &&
+            open_native && canOpenNativeBrowser(url) &&
+            openBrowserWindow!(String(id), String(url); name = String(name))
         return true
     catch err
         @debug "flootyWebUi: addBrowserTabUi failed" exception = err

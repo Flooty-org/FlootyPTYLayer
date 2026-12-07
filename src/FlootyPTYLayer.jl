@@ -5,6 +5,7 @@ using Logging
 using Sockets
 using UUIDs
 
+import FlootyAbstract
 import FlootyREPLBridge
 import ShadowTerm
 using FlootyREPLBridge: EvalOutcome, EvalRegistry, registerEval!, resolveEval!,
@@ -21,13 +22,14 @@ export ReplSession, startReplSession, agentWriteAndWait, userWrite,
     writeStatusSidecar!, sessionHistory, closeSession!,
     addOutputTap!, removeOutputTap!,
     isInteractiveCommand, tailEnd, inAltScreen, replMode,
-    addChatTabUi, addBrowserTabUi, addNewChatHandler!, addChatCloseHandler!,
-    addNewBrowserHandler!,
-    addBrowserNavigateHandler!, pendingInputLine, unterminatedHeredoc, hasHeredoc, recoverStuckContinuation!, splitSession, setSplitSession!, splitParentSession,
+    addChatTabUi, addBrowserTabUi,
+    pendingInputLine, unterminatedHeredoc, hasHeredoc, recoverStuckContinuation!, splitSession, setSplitSession!, splitParentSession,
     splitChildSession, splitChildren, splitChildAt, splitCount
 # ---- flootyWebUi.jl --------------------------------------------------------
 export launchTerminalUI, runTerminalUI, stopTerminalUI,
+    addAssetMount!, removeAssetMount!,
     pushAgentFeedbackToWindow, activeTerminalUiWebview,
+    refreshModelPickersUi,
     adoptSessionTerminal!, attachSessionTerminalToWindow,
     registerAdoptedSession!, handleTerminalCreate, handleTerminalReconnect,
     pushOwnershipToWindow, addControlStateListener!,
@@ -38,14 +40,18 @@ export launchTerminalUI, runTerminalUI, stopTerminalUI,
     AgentProgressEvent, AgentInsightEvent, AgentMonitorThinkingEvent,
     AgentBrowserNavigateEvent,
     sessionIdFor, setActiveOwnershipSession,
-    addSessionTerminalHook!, addSessionTerminalCloseHook!,
+    addSessionTerminalHook!, addSessionTerminalCloseHook!, addSessionCwdHook!,
+    addSessionInputHook!,
     applyOwnershipAction!, createTerminalUi,
     terminalBufferFor, shadowLines, shadowText, shadowCursor, shadowResize!,
     shadowTextFor, shadowLinesFor,
+    gridChecksum, terminalDivergence,
     openBrowserWindow!, navigateBrowserWindow!, closeBrowserWindow!,
+    addWebviewHook!, PTYSessionUI,
     closeAllBrowserWindows!, browserWindowInfo, browserWindowOpen,
     addAgentModelHooks!, agentModelState, setSplitSession!,
-    gpuRendererReport, openTerminalWindow, runTerminalWindow
+    gpuRendererReport, openTerminalWindow, runTerminalWindow,
+    startComputerUseServer!, computerUsePort
 
 """
     activeTerminalUiWebview() -> Union{Webviews.Webview, Nothing}
@@ -57,9 +63,14 @@ activeTerminalUiWebview() = terminalUiWebview[]
 
 include("flootyPty.jl")
 include("controlState.jl")
+include("computerUseCapture.jl")
+include("computerUse.jl")
 include("session.jl")
 include("shadowTerminal.jl")
 include("flootyWebUi.jl")
+include("sessionUi.jl")
+include("divergence.jl")
+
 include("browserWindow.jl")
 
 const TerminalSession = ReplSession
