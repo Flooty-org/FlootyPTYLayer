@@ -4829,8 +4829,12 @@
                 last.streaming = false;
                 last.at = now;
             } else if (coalesce && last && last.role === role &&
-                (now - last.at) < CHAT_COALESCE_MS) {
-                // Streamed thinking arrives as token fragments, so append it verbatim. Complete text/assistant thoughts stay on their own lines.
+                (role === 'thinking' || (now - last.at) < CHAT_COALESCE_MS)) {
+                // Streamed thinking arrives as token fragments, so append it verbatim. Consecutive thinking ALWAYS continues the same block (no
+                // time limit): a slow model can pause for seconds between flushes,
+                // and the final leftover fragment would otherwise spawn a new
+                // "THINKING · …" block. Complete text/assistant thoughts stay on
+                // their own lines.
                 const join = role === 'thinking' ? '' : '\n';
                 last.text += join + body;   // streamed continuation of one message
                 last.at = now;
