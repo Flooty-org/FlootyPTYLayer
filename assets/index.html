@@ -1926,6 +1926,12 @@
         #agentChatLog .chat-bubble.md {
             white-space: normal;
         }
+        /* Live (unformatted) stream: keep it plain with preserved newlines so
+           the bubble grows smoothly instead of reflowing on every markdown
+           pass. The `md` class is still present, so this must win by order. */
+        #agentChatLog .chat-bubble.streaming {
+            white-space: pre-wrap;
+        }
         /* Agent text — the same quiet treatment as the reasoning block: rail
            flush against the left edge (square left corners), translucent
            panel. The rail carries the identity color (purple = the agent);
@@ -5827,25 +5833,30 @@
             } else {
                 const lastBubble = lastNode ? lastNode.querySelector('.chat-bubble') : null;
                 if (lastBubble) {
-                    const streamingMd = lastMsg &&
+                    const mdRole = lastMsg &&
                         (lastMsg.role === 'text' ||
                          lastMsg.role === 'thinking' ||
                          lastMsg.role === 'monitorThinking');
-                    // While a streaming bubble is growing, re-render micromark only
-                    // every 150ms; render the raw text immediately between passes so
-                    // the pane tracks the model live without paying markdown parses
-                    // per token.
-                    if (streamingMd) {
+                    const text = lastMsg ? lastMsg.text : '';
+                    if (lastMsg && lastMsg.streaming) {
+                        // LIVE stream: render plain text in place (pre-wrap). The
+                        // old code alternated raw textContent with a full markdown
+                        // innerHTML re-render every 150ms — both reflow the bubble
+                        // differently, so it visibly jumped/flickered while reading.
+                        lastBubble.classList.add('streaming');
+                        if (lastBubble.textContent !== text) {
+                            lastBubble.textContent = text;
+                        }
+                    } else if (mdRole) {
+                        lastBubble.classList.remove('streaming');
                         const now = Date.now();
-                        const bubble = lastBubble;
-                        if (bubble.__mdAt && now - bubble.__mdAt < MD_RENDER_MS) {
-                            bubble.textContent = lastMsg.text;
-                        } else {
-                            bubble.innerHTML = renderMarkdown(lastMsg.text);
-                            bubble.__mdAt = now;
+                        if (!lastBubble.__mdAt || now - lastBubble.__mdAt >= MD_RENDER_MS) {
+                            lastBubble.innerHTML = renderMarkdown(text);
+                            lastBubble.__mdAt = now;
                         }
                     } else {
-                        lastBubble.textContent = lastMsg ? lastMsg.text : '';
+                        lastBubble.classList.remove('streaming');
+                        if (lastBubble.textContent !== text) lastBubble.textContent = text;
                     }
                 }
             }
