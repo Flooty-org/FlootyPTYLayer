@@ -4822,7 +4822,13 @@
             // fragments. Coalescing several into one bubble let single newlines
             // collapse under Markdown and made the reasoning look crammed.
             const coalesce = role !== 'monitorThinking';
-            if (coalesce && last && last.role === role &&
+            if (last && last.streaming && last.role === role) {
+                // The final message REPLACES the live-streamed raw tokens with the
+                // parsed answer (same bubble, so nothing is duplicated).
+                last.text = body;
+                last.streaming = false;
+                last.at = now;
+            } else if (coalesce && last && last.role === role &&
                 (now - last.at) < CHAT_COALESCE_MS) {
                 // Streamed thinking arrives as token fragments, so append it verbatim. Complete text/assistant thoughts stay on their own lines.
                 const join = role === 'thinking' ? '' : '\n';
@@ -5466,6 +5472,32 @@
             }
         }
 
+        // Streamed ANSWER tokens: append verbatim to a live bubble (marked
+        // `streaming`), which the next same-role pushChat REPLACES with the final
+        // parsed text. Chat only — agent action JSON is never streamed this way.
+        function pushChatDelta(info, text) {
+            const body = text === undefined || text === null ? '' : String(text);
+            if (!info || !body.length) return;
+            const chat = chatArray(info, 'agent');
+            const now = Date.now();
+            const last = chat.length ? chat[chat.length - 1] : null;
+            if (last && last.streaming && last.role === 'text') {
+                last.text += body;
+                last.at = now;
+            } else {
+                chat.push({ role: 'text', text: body, at: now, streaming: true });
+            }
+            if (isChatInfoActive(info)) {
+                info.progress = '';
+                renderActiveProgress();
+                scheduleChatRender();
+            }
+        }
+        function pushChatStreamForSession(sessionId, text) {
+            const targets = targetsForSession(sessionId);
+            for (const info of targets) pushChatDelta(info, text);
+        }
+
         // ---- tool blocks in the transcript ----------------------------------
         // The agent loop tags a call and its result with the same id; the page keeps
         // ONE folded block per call (the command line visible, the output behind the
@@ -5809,6 +5841,7 @@
         //                 status strip carries no agent activity by design)
         const AGENT_EVENT_HANDLERS = {
             text: (sessionId, ev) => pushChatForSession(sessionId, 'text', ev.text),
+            textDelta: (sessionId, ev) => pushChatStreamForSession(sessionId, ev.text),
             thinking: (sessionId, ev) => pushChatForSession(sessionId, 'thinking', ev.text),
             toolcall: (sessionId, ev) => pushToolBlockForSession(sessionId, ev),
             toolresult: (sessionId, ev) => finishToolBlockForSession(sessionId, ev),

@@ -1710,6 +1710,8 @@ end
 # broadcasts. See `pushAgentEventToWindow`.
 abstract type AbstractAgentEvent end
 struct AgentTextEvent     <: AbstractAgentEvent; session_id::String; text::String; end
+"The chat answer's CONTENT tokens as they stream in — appended verbatim to the live bubble."
+struct AgentTextDeltaEvent <: AbstractAgentEvent; session_id::String; text::String; end
 struct AgentThinkingEvent <: AbstractAgentEvent; session_id::String; text::String; end
 struct AgentToolCallEvent <: AbstractAgentEvent
     session_id::String; id::String; tool::String; detail::String
@@ -1834,6 +1836,8 @@ end
 "JSON payload for `ev`, in the exact shape `window.handleAgentEvent` accepts."
 agentEventPayload(ev::AgentTextEvent) =
     "{\"kind\":\"text\",\"text\":\"" * escapeJsString(ev.text) * "\"}"
+agentEventPayload(ev::AgentTextDeltaEvent) =
+    "{\"kind\":\"textDelta\",\"text\":\"" * escapeJsString(ev.text) * "\"}"
 agentEventPayload(ev::AgentThinkingEvent) =
     "{\"kind\":\"thinking\",\"text\":\"" * escapeJsString(ev.text) * "\"}"
 agentEventPayload(ev::AgentMonitorThinkingEvent) =
