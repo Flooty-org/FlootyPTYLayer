@@ -4829,14 +4829,10 @@
                 last.streaming = false;
                 last.at = now;
             } else if (coalesce && last && last.role === role &&
-                (role === 'thinking' || (now - last.at) < CHAT_COALESCE_MS)) {
-                // Streamed thinking arrives as token fragments, so append it verbatim. Consecutive thinking ALWAYS continues the same block (no
-                // time limit): a slow model can pause for seconds between flushes,
-                // and the final leftover fragment would otherwise spawn a new
-                // "THINKING · …" block. Complete text/assistant thoughts stay on
-                // their own lines.
+                (now - last.at) < CHAT_COALESCE_MS) {
+                // Complete thoughts of the same role within a short window join.
                 const join = role === 'thinking' ? '' : '\n';
-                last.text += join + body;   // streamed continuation of one message
+                last.text += join + body;
                 last.at = now;
             } else {
                 chat.push({ role: role, text: body, at: now });
@@ -5502,6 +5498,29 @@
             for (const info of targets) pushChatDelta(info, text);
         }
 
+        // Streamed REASONING deltas: append verbatim to a live (replaceable)
+        // thinking bubble. The authoritative full reasoning arrives later as a
+        // `thinking` event, which REPLACES this bubble (pushChat's streaming
+        // branch), so a missed delta can never leave the block truncated.
+        function pushThinkDelta(info, text) {
+            const body = text === undefined || text === null ? '' : String(text);
+            if (!info || !body.length) return;
+            const chat = chatArray(info, 'agent');
+            const now = Date.now();
+            const last = chat.length ? chat[chat.length - 1] : null;
+            if (last && last.streaming && last.role === 'thinking') {
+                last.text += body;
+                last.at = now;
+            } else {
+                chat.push({ role: 'thinking', text: body, at: now, streaming: true });
+            }
+            if (isChatInfoActive(info)) scheduleChatRender();
+        }
+        function pushThinkingDeltaForSession(sessionId, text) {
+            const targets = targetsForSession(sessionId);
+            for (const info of targets) pushThinkDelta(info, text);
+        }
+
         // ---- tool blocks in the transcript ----------------------------------
         // The agent loop tags a call and its result with the same id; the page keeps
         // ONE folded block per call (the command line visible, the output behind the
@@ -5847,6 +5866,7 @@
             text: (sessionId, ev) => pushChatForSession(sessionId, 'text', ev.text),
             textDelta: (sessionId, ev) => pushChatStreamForSession(sessionId, ev.text),
             thinking: (sessionId, ev) => pushChatForSession(sessionId, 'thinking', ev.text),
+            thinkingDelta: (sessionId, ev) => pushThinkingDeltaForSession(sessionId, ev.text),
             toolcall: (sessionId, ev) => pushToolBlockForSession(sessionId, ev),
             toolresult: (sessionId, ev) => finishToolBlockForSession(sessionId, ev),
             progress: (sessionId, ev) => setAgentProgress(sessionId, ev.text),

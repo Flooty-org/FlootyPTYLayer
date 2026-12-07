@@ -1713,6 +1713,8 @@ struct AgentTextEvent     <: AbstractAgentEvent; session_id::String; text::Strin
 "The chat answer's CONTENT tokens as they stream in — appended verbatim to the live bubble."
 struct AgentTextDeltaEvent <: AbstractAgentEvent; session_id::String; text::String; end
 struct AgentThinkingEvent <: AbstractAgentEvent; session_id::String; text::String; end
+"REASONING deltas as they stream in — appended to the live (replaceable) thinking bubble."
+struct AgentThinkingDeltaEvent <: AbstractAgentEvent; session_id::String; text::String; end
 struct AgentToolCallEvent <: AbstractAgentEvent
     session_id::String; id::String; tool::String; detail::String
 end
@@ -1840,6 +1842,8 @@ agentEventPayload(ev::AgentTextDeltaEvent) =
     "{\"kind\":\"textDelta\",\"text\":\"" * escapeJsString(ev.text) * "\"}"
 agentEventPayload(ev::AgentThinkingEvent) =
     "{\"kind\":\"thinking\",\"text\":\"" * escapeJsString(ev.text) * "\"}"
+agentEventPayload(ev::AgentThinkingDeltaEvent) =
+    "{\"kind\":\"thinkingDelta\",\"text\":\"" * escapeJsString(ev.text) * "\"}"
 agentEventPayload(ev::AgentMonitorThinkingEvent) =
     "{\"kind\":\"monitorThinking\",\"monitor\":\"" *
     escapeJsString(String(ev.monitor)) * "\",\"text\":\"" *
