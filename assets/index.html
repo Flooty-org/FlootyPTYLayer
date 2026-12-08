@@ -1977,6 +1977,12 @@
             overflow-wrap: anywhere;
             padding: 9px 12px;
         }
+        /* Cap the reasoning block so a long thought doesn't push the whole chat;
+           it scrolls internally and auto-follows new tokens (see renderer). */
+        #agentChatLog .role-thinking .chat-bubble {
+            max-height: 42vh;
+            overflow-y: auto;
+        }
         /* Markdown inside agent text (micromark + GFM, the bundles FlootyApp uses).
            Code blocks get the terminal's own colours so prose and commands read as
            one thing. */
@@ -5869,7 +5875,12 @@
                         // differently, so it visibly jumped/flickered while reading.
                         lastBubble.classList.add('streaming');
                         if (lastBubble.textContent !== text) {
+                            // Follow the growing text, but only when the reader is
+                            // already at the bottom (manual scroll-up sticks).
+                            const follow = lastBubble.scrollHeight - lastBubble.scrollTop
+                                           - lastBubble.clientHeight < 24;
                             lastBubble.textContent = text;
+                            if (follow) lastBubble.scrollTop = lastBubble.scrollHeight;
                         }
                     } else if (mdRole) {
                         lastBubble.classList.remove('streaming');
