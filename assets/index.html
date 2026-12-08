@@ -5515,7 +5515,9 @@
             const now = Date.now();
             const last = chat.length ? chat[chat.length - 1] : null;
             if (last && last.streaming && last.role === 'thinking') {
-                last.text += body;
+                // `body` is the CUMULATIVE reasoning so far — set, never append.
+                // A late/out-of-order delta can therefore never truncate it.
+                last.text = body;
                 last.at = now;
             } else {
                 chat.push({ role: 'thinking', text: body, at: now, streaming: true });
