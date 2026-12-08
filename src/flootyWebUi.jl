@@ -1787,6 +1787,38 @@ Tool calls and their output belong to the TERMINAL pane — that is where the
 command and its results already are — so they are deliberately absent from the
 chat. No-op without a window; failures never propagate.
 """
+# Agent events arrive from BOTH worker threads (streamed deltas) and the main
+# thread (final authoritative events). Webviews.dispatch from different threads
+# does not guarantee FIFO, so a late delta could overtake the final event and
+# duplicate/truncate bubbles. Serialize everything through ONE queue drained by
+# a single consumer, preserving the order in which Julia pushed the events.
+const AGENT_EVENT_QUEUE = Channel{Tuple{Any,String}}(Inf)
+const AGENT_EVENT_CONSUMER = Ref{Union{Task,Nothing}}(nothing)
+const AGENT_EVENT_LOCK = ReentrantLock()
+
+function _ensure_agent_event_consumer!()
+    lock(AGENT_EVENT_LOCK) do
+        if AGENT_EVENT_CONSUMER[] === nothing || istaskdone(AGENT_EVENT_CONSUMER[])
+            AGENT_EVENT_CONSUMER[] = @async begin
+                for (wv, script) in AGENT_EVENT_QUEUE
+                    try
+                        Webviews.dispatch(wv) do
+                            try
+                                Webviews.eval!(wv, script)
+                            catch e2
+                                @debug "flootyWebUi: eval handleAgentEvent failed" exception = e2
+                            end
+                        end
+                    catch e
+                        @debug "flootyWebUi: agent event dispatch failed" exception = e
+                    end
+                end
+            end
+        end
+    end
+    return nothing
+end
+
 function pushAgentEventToWindow(wv, ev::AbstractAgentEvent)
     wv === nothing && return nothing
     # A browser session has a NATIVE window too (sites that refuse framing).
@@ -1796,17 +1828,8 @@ function pushAgentEventToWindow(wv, ev::AbstractAgentEvent)
     script = "if (typeof window.handleAgentEvent === 'function') { " *
              "window.handleAgentEvent(\"" * escapeJsString(ev.session_id) *
              "\", " * payload * "); }"
-    try
-        Webviews.dispatch(wv) do
-            try
-                Webviews.eval!(wv, script)
-            catch e2
-                @debug "flootyWebUi: eval handleAgentEvent failed" exception = e2
-            end
-        end
-    catch e
-        @debug "flootyWebUi: pushAgentEventToWindow failed" exception = e
-    end
+    _ensure_agent_event_consumer!()
+    put!(AGENT_EVENT_QUEUE, (wv, script))
     return nothing
 end
 

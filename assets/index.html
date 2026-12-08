@@ -5529,6 +5529,36 @@
             for (const info of targets) pushThinkDelta(info, text);
         }
 
+        // Final authoritative text/thinking: find the OPEN streaming bubble by
+        // ROLE (it may not be the last message) and finalize it in place. This
+        // prevents duplicate bubbles when thinking/content streams interleave.
+        function finalizeChat(info, role, text) {
+            const body = text === undefined || text === null ? '' : String(text);
+            if (!info || !body.length) return;
+            const chat = chatArray(info, 'agent');
+            const now = Date.now();
+            let target = null;
+            for (let i = chat.length - 1; i >= 0; i--) {
+                if (chat[i].role === role && chat[i].streaming) { target = chat[i]; break; }
+            }
+            if (target) {
+                target.text = body;
+                target.streaming = false;
+                target.at = now;
+            } else {
+                chat.push({ role: role, text: body, at: now });
+            }
+            if (isChatInfoActive(info)) {
+                info.progress = '';
+                renderActiveProgress();
+                scheduleChatRender();
+            }
+        }
+        function finalizeChatForSession(sessionId, role, text) {
+            const targets = targetsForSession(sessionId);
+            for (const info of targets) finalizeChat(info, role, text);
+        }
+
         // ---- tool blocks in the transcript ----------------------------------
         // The agent loop tags a call and its result with the same id; the page keeps
         // ONE folded block per call (the command line visible, the output behind the
@@ -5876,9 +5906,9 @@
         //   status     -> warn/error land in the chat; info is NOT surfaced (the
         //                 status strip carries no agent activity by design)
         const AGENT_EVENT_HANDLERS = {
-            text: (sessionId, ev) => pushChatForSession(sessionId, 'text', ev.text),
+            text: (sessionId, ev) => finalizeChatForSession(sessionId, 'text', ev.text),
             textDelta: (sessionId, ev) => pushChatStreamForSession(sessionId, ev.text),
-            thinking: (sessionId, ev) => pushChatForSession(sessionId, 'thinking', ev.text),
+            thinking: (sessionId, ev) => finalizeChatForSession(sessionId, 'thinking', ev.text),
             thinkingDelta: (sessionId, ev) => pushThinkingDeltaForSession(sessionId, ev.text),
             toolcall: (sessionId, ev) => pushToolBlockForSession(sessionId, ev),
             toolresult: (sessionId, ev) => finishToolBlockForSession(sessionId, ev),
