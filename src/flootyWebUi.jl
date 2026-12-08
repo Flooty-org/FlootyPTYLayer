@@ -3601,10 +3601,11 @@ function registerTerminalBindings!(wv)
         jsonOk()
     end
 
-    # Drop tracer: always @info so the user can see what the page does with a drop.
+    # Drop tracer (debug only): this fires on every workspace refresh (e.g. each
+    # `cd`), so logging it at @info flooded the console.
     Webviews.bind(wv, "flootyFileDrop") do args
         msg = join([String(a) for a in args], " ")
-        @info string("[ui-drop] ", msg)
+        @debug string("[ui-drop] ", msg)
         return jsonOk()
     end
 
