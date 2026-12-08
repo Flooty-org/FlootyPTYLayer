@@ -1160,6 +1160,25 @@
             letter-spacing: 0;
             background: rgba(212, 175, 90, 0.16);
         }
+        .workspace-file-match {
+            display: flex;
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 1px;
+            width: calc(100% - 4px);
+            margin: 1px 2px;
+            padding: 5px 8px;
+            text-align: left;
+            border: 1px solid transparent;
+            border-radius: 6px;
+            background: transparent;
+            color: rgba(255, 255, 255, 0.82);
+            cursor: pointer;
+        }
+        .workspace-file-match:hover { background: rgba(255, 255, 255, 0.06); border-color: rgba(255, 255, 255, 0.08); }
+        .workspace-file-match-name { font-size: 11.5px; color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+        .workspace-file-match-path { font: 10px var(--mono, ui-monospace, monospace); color: rgba(255, 255, 255, 0.4); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+        .workspace-files-header { color: rgba(126, 200, 255, 0.82) !important; }
         .attention-hint {
             display: block;
             margin-top: 4px;
@@ -7655,9 +7674,32 @@
                     pendingRevealPath = '';
                 }
             };
+            const searchFileMatches = async (term) => {
+                if (!term) return [];
+                const res = await callJulia('workspaceSearchFiles', JSON.stringify({
+                    terminal_id: currentTerminalId(), query: term
+                })).catch(() => null);
+                return res && Array.isArray(res.files) ? res.files : [];
+            };
+            const renderFileMatches = (files) => {
+                if (!files.length) return '';
+                const rows = files.map(f => {
+                    const path = String(f.path || '');
+                    const name = String(f.name || path.split('/').pop() || path);
+                    const folder = String(f.folder || '');
+                    const label = folder ? (folder + '/' + path) : path;
+                    return '<button type="button" class="workspace-file-match" data-folder-id="' + esc(String(f.folder_id || '')) +
+                        '" data-path="' + esc(path) + '" title="' + esc(label) + '">' +
+                        '<span class="workspace-file-match-name">' + esc(name) + '</span>' +
+                        '<span class="workspace-file-match-path">' + esc(label) + '</span></button>';
+                }).join('');
+                return '<div class="workspace-section workspace-files-header">Files' +
+                    '<span class="workspace-section-badge">' + files.length + '</span></div>' + rows;
+            };
             const draw = async () => {
                 const keepScroll = list.scrollTop;
-                const q = searchQuery.trim().toLowerCase();
+                const term = searchQuery.trim();
+                const q = term.toLowerCase();
                 const match = f => !q ||
                     String(f.name || '').toLowerCase().includes(q) ||
                     String(f.path || '').toLowerCase().includes(q) ||
@@ -7665,20 +7707,26 @@
                 const filtered = workspaceFolders.filter(match);
                 const granted = filtered.filter(f => f.attention !== true);
                 const attention = filtered.filter(f => f.attention === true);
+                const fileMatches = q ? await searchFileMatches(term) : [];
                 const totalFiles = workspaceFolders.reduce((sum, f) => sum + (Number(f.file_count) || 0), 0);
                 const anyTruncated = workspaceFolders.some(f => f.count_truncated === true);
                 if (folderCount) folderCount.textContent = `${workspaceFolders.length} folder${workspaceFolders.length === 1 ? '' : 's'}` +
                     (attention.length ? ` · ${attention.length} need${attention.length === 1 ? 's' : ''} access` : '');
                 if (fileCount) fileCount.textContent = `${totalFiles}${anyTruncated ? '+' : ''} files`;
-                if (!filtered.length) {
-                    list.innerHTML = '<div class="workspace-empty">' + (q ? 'No folders match the search.' : 'Empty workspace — drop a folder here or paste below.') + '</div>';
+                if (!filtered.length && !fileMatches.length) {
+                    list.innerHTML = '<div class="workspace-empty">' + (q ? 'No files or folders match the search.' : 'Empty workspace — drop a folder here or paste below.') + '</div>';
                     return;
                 }
                 for (const id of Array.from(expandedFolderTrees)) {
                     const old = list.querySelector('.folder-tree[data-folder-id="' + String(id).replace(/"/g, '\\"') + '"]');
                     if (old) folderScrollPositions.set(String(id), old.scrollTop);
                 }
-                list.innerHTML = section('Granted', granted, false) + section('Needs attention', attention, true);
+                list.innerHTML = renderFileMatches(fileMatches) +
+                    section('Granted', granted, false) + section('Needs attention', attention, true);
+                list.querySelectorAll('.workspace-file-match').forEach(btn => {
+                    btn.addEventListener('click', () => openWorkspaceFile(
+                        String(btn.dataset.path || ''), String(btn.dataset.folderId || '')));
+                });
                 list.scrollTop = keepScroll;
                 await remountFolderTrees();
                 revealPendingPath();
