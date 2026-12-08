@@ -8145,13 +8145,15 @@
                 ? ev.target.closest('sl-tree-item') : null;
             tree.addEventListener('sl-after-expand', ev => {
                 const item = itemFromEvent(ev);
-                if (!item) return;
+                // Ignore events from items torn down by a programmatic
+                // re-render: their delayed events corrupted the collapse set.
+                if (!item || item.isConnected === false) return;
                 fileTreeCollapsed.delete(collapseKey(folderId, item.dataset.path || ''));
                 persistFileTreeState();
             });
             tree.addEventListener('sl-after-collapse', ev => {
                 const item = itemFromEvent(ev);
-                if (!item) return;
+                if (!item || item.isConnected === false) return;
                 fileTreeCollapsed.add(collapseKey(folderId, item.dataset.path || ''));
                 persistFileTreeState();
             });
@@ -8178,7 +8180,12 @@
                 const isDirectory = type === 'directory'
                     || (type === '' && Array.isArray(entry.children) && entry.children.length > 0);
                 item.dataset.isDir = String(isDirectory);
-                const collapsed = isDirectory && fileTreeCollapsed.has(collapseKey(folderId, entry.path));
+                // An unloaded directory starts COLLAPSED. Treating it as
+                // expanded force-fired sl-lazy-load for every folder on open
+                // (mass fetch / churn) — the main FileTree navigation bug.
+                const collapsed = isDirectory && (
+                    fileTreeCollapsed.has(collapseKey(folderId, entry.path)) ||
+                    (entry.loaded !== true && !(entry.children && entry.children.length)));
                 const icon = document.createElement('span');
                 icon.setAttribute('slot', 'icon');
                 icon.className = 'file-tree-icon';
