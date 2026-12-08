@@ -4820,6 +4820,7 @@
             const body = text === undefined || text === null ? '' : String(text);
             if (!info || !body.length) return;
             if (!body.trim() && role !== 'thinking') return;
+            if (role === 'user') info._streamBubbles = {};   // new turn: fresh bubbles
             stream = stream || 'agent';
             const chat = chatArray(info, stream);
             const now = Date.now();
@@ -5478,21 +5479,29 @@
             }
         }
 
-        // Streamed ANSWER tokens: append verbatim to a live bubble (marked
-        // `streaming`), which the next same-role pushChat REPLACES with the final
-        // parsed text. Chat only — agent action JSON is never streamed this way.
+        // ONE live bubble per role per turn. Tracking it explicitly (instead of
+        // guessing "the last message") makes finalize and late/reordered deltas
+        // idempotent — no duplicate thinking/answer blocks. Reset on each user turn.
+        function _streamBubbleFor(info, role) {
+            if (!info._streamBubbles) info._streamBubbles = {};
+            const chat = chatArray(info, 'agent');
+            let b = info._streamBubbles[role];
+            if (b && chat.indexOf(b) < 0) b = null;      // trim/clear dropped it
+            if (!b) {
+                b = { role: role, text: '', at: Date.now(), streaming: true };
+                chat.push(b);
+                info._streamBubbles[role] = b;
+            }
+            return b;
+        }
+
+        // Streamed ANSWER tokens: append fragments to the live text bubble.
         function pushChatDelta(info, text) {
             const body = text === undefined || text === null ? '' : String(text);
             if (!info || !body.length) return;
-            const chat = chatArray(info, 'agent');
-            const now = Date.now();
-            const last = chat.length ? chat[chat.length - 1] : null;
-            if (last && last.streaming && last.role === 'text') {
-                last.text += body;
-                last.at = now;
-            } else {
-                chat.push({ role: 'text', text: body, at: now, streaming: true });
-            }
+            const b = _streamBubbleFor(info, 'text');
+            b.text += body;
+            b.at = Date.now();
             if (isChatInfoActive(info)) {
                 info.progress = '';
                 renderActiveProgress();
@@ -5511,17 +5520,9 @@
         function pushThinkDelta(info, text) {
             const body = text === undefined || text === null ? '' : String(text);
             if (!info || !body.length) return;
-            const chat = chatArray(info, 'agent');
-            const now = Date.now();
-            const last = chat.length ? chat[chat.length - 1] : null;
-            if (last && last.streaming && last.role === 'thinking') {
-                // `body` is the CUMULATIVE reasoning so far — set, never append.
-                // A late/out-of-order delta can therefore never truncate it.
-                last.text = body;
-                last.at = now;
-            } else {
-                chat.push({ role: 'thinking', text: body, at: now, streaming: true });
-            }
+            const b = _streamBubbleFor(info, 'thinking');
+            b.text = body;               // cumulative reasoning — set, never append
+            b.at = Date.now();
             if (isChatInfoActive(info)) scheduleChatRender();
         }
         function pushThinkingDeltaForSession(sessionId, text) {
@@ -5535,19 +5536,10 @@
         function finalizeChat(info, role, text) {
             const body = text === undefined || text === null ? '' : String(text);
             if (!info || !body.length) return;
-            const chat = chatArray(info, 'agent');
-            const now = Date.now();
-            let target = null;
-            for (let i = chat.length - 1; i >= 0; i--) {
-                if (chat[i].role === role && chat[i].streaming) { target = chat[i]; break; }
-            }
-            if (target) {
-                target.text = body;
-                target.streaming = false;
-                target.at = now;
-            } else {
-                chat.push({ role: role, text: body, at: now });
-            }
+            const b = _streamBubbleFor(info, role);
+            b.text = body;               // authoritative full text (idempotent)
+            b.streaming = false;
+            b.at = Date.now();
             if (isChatInfoActive(info)) {
                 info.progress = '';
                 renderActiveProgress();
