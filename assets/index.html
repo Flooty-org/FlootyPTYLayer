@@ -1860,6 +1860,35 @@
             content: '\25cf ';
             color: var(--term-bright-magenta);
         }
+        /* Thin glass-morphic "agent is working" bar directly above the input.
+           A translucent track with a soft white highlight sweeping across. */
+        #chatFooter { position: relative; }
+        #chatBusyBar {
+            height: 2px;
+            width: 100%;
+            overflow: hidden;
+            background: rgba(255, 255, 255, 0.06);
+            -webkit-backdrop-filter: blur(6px);
+            backdrop-filter: blur(6px);
+            opacity: 0;
+            transition: opacity 0.2s ease;
+            position: relative;
+            pointer-events: none;
+        }
+        #chatFooter.busy #chatBusyBar { opacity: 1; }
+        #chatBusyBar::before {
+            content: '';
+            position: absolute;
+            top: 0; bottom: 0; left: 0;
+            width: 32%;
+            background: linear-gradient(90deg,
+                rgba(255,255,255,0), rgba(255,255,255,0.85), rgba(255,255,255,0));
+            animation: chatBusySweep 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+        }
+        @keyframes chatBusySweep {
+            0%   { transform: translateX(-40%); }
+            100% { transform: translateX(340%); }
+        }
         #chatFooter #assistBar { border-top: none; }
         #chatStreamTabs {
             flex: none;
@@ -2577,6 +2606,7 @@
             <!-- Footer: live phase line + input. Separate from the transcript
                  row so the waiting text can never overlap the last message. -->
             <div id="chatFooter">
+                <div id="chatBusyBar" aria-hidden="true"></div>
                 <div id="chatProgress" title=""></div>
                 <div id="assistBar" style="flex:none; padding:8px 12px; display:flex; gap:8px; align-items:center; border-top:1px solid rgba(255,255,255,0.08);">
                     <div id="assistEditor" style="flex:1; min-width:0;"></div>
@@ -5995,6 +6025,14 @@
             const text = (info && info.progress) || '';
             el.textContent = text;
             el.title = text;
+            // Thin animated busy bar above the input: on whenever this tab is
+            // actively working (model wait / tool run / busy), regardless of
+            // whether the text line is currently showing something.
+            const footer = document.getElementById('chatFooter');
+            if (footer) {
+                footer.classList.toggle('busy',
+                    !!(info && (info.progress || info.toolBusy || info.busy)));
+            }
         }
 
         window.handleAgentEvent = function(sessionId, ev) {
@@ -7694,7 +7732,7 @@
                     }
                     return null;
                 };
-                const expandRemote = async (path, clicked) => {
+                const expandRemote = async (path, clicked, itemEl) => {
                     const res = await callJulia('workspaceFiles', JSON.stringify({ terminal_id: sid, folder_id: path })).catch(() => null);
                     const target = clicked || findTreeEntry(treeEntry, path);
                     if (!target) return;
@@ -7710,7 +7748,48 @@
                     target.remote = true;
                     target.loaded = true;
                     folderTreeCache.set(String(folderId), { treeEntry, repoRoot, changesByPath });
-                    renderFromCache(folderId);
+                    // Update the clicked item IN PLACE. Re-rendering the whole
+                    // tree tore down the expanded <sl-tree-item> and fired a
+                    // spurious collapse, so directories never stayed open.
+                    const mk = (e) => {
+                        const it = document.createElement('sl-tree-item');
+                        it.dataset.path = String(e.path || '');
+                        const ty = String(e.type || '');
+                        const dir = ty === 'directory' ||
+                            (ty === '' && Array.isArray(e.children) && e.children.length > 0);
+                        it.dataset.isDir = String(dir);
+                        const ic = document.createElement('span');
+                        ic.setAttribute('slot', 'icon');
+                        ic.className = 'file-tree-icon';
+                        ic.style.color = dir ? '#c9a86a' : fileTreePickFileIcon(e.name || '');
+                        ic.innerHTML = dir ? ICON_FOLDER_OPEN : fileTreeIconSvg(e.name || '');
+                        const lb = document.createElement('span');
+                        lb.className = 'file-tree-name';
+                        lb.textContent = String(e.name || '');
+                        it.append(ic, lb);
+                        if (dir) {
+                            const kids = Array.isArray(e.children) ? e.children : [];
+                            if (kids.length) {
+                                for (const c of kids) it.appendChild(mk(c));
+                            } else {
+                                it.lazy = true;
+                                it.setAttribute('lazy', '');
+                                it.addEventListener('sl-lazy-load', () =>
+                                    expandRemote(String(e.path || ''), e, it));
+                            }
+                        } else {
+                            it.addEventListener('click', () =>
+                                openWorkspaceFile(String(e.path || ''), folderId));
+                        }
+                        return it;
+                    };
+                    if (itemEl && itemEl.tagName === 'SL-TREE-ITEM') {
+                        try { itemEl.lazy = false; itemEl.removeAttribute('lazy'); } catch (_) {}
+                        for (const c of target.children) itemEl.appendChild(mk(c));
+                        try { itemEl.expanded = true; } catch (_) {}
+                    } else {
+                        renderFromCache(folderId);
+                    }
                 };
                 const renderFromCache = folderId2 => {
                     const cached = folderTreeCache.get(String(folderId2));
@@ -8119,7 +8198,7 @@
                         try { item.lazy = true; } catch (_) {}
                         item.setAttribute('lazy', '');
                         item.addEventListener('sl-lazy-load', () => {
-                            if (typeof options.onExpand === 'function') options.onExpand(entry.path, entry);
+                            if (typeof options.onExpand === 'function') options.onExpand(entry.path, entry, item);
                         });
                     }
                 } else {
