@@ -6199,6 +6199,9 @@
             if (e.key !== 'PageUp' && e.key !== 'PageDown') return;
             const dir = e.key === 'PageUp' ? -1 : 1;
             const t = e.target;
+            // The editor pane (CodeMirror) and any text/editable surface scroll
+            // themselves — don't hijack PageUp/PageDown for the chat rail/terminal.
+            if (t && t.closest && t.closest('.flooty-editor, .cm-editor, [contenteditable="true"], textarea, input')) return;
             const chatLog = document.getElementById('agentChatLog');
             const page = (el) => Math.max(80, el.clientHeight - 60);
             const inChat = t && t.closest && t.closest('#thinkingPanel');
