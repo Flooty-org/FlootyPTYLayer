@@ -9,6 +9,7 @@
 # chunk, and notifies per-eval Conditions. agentWriteAndWait waits on its
 # eval's condition — no polling from the caller's side.
 import FlootyREPLBridge
+using HTTP: URIs
 
 """Tailing state shared between the reader task and waiters."""
 mutable struct OutputTail
@@ -25,8 +26,13 @@ OutputTail(maxBytes::Int = 1 << 20) =
 function tailAppend!(t::OutputTail, chunk::Vector{UInt8})
     lock(t.lock) do
         append!(t.buf, chunk)
+        # Trim in BULK, not one chunk at a time: `deleteat!` memmoves the whole
+        # rolling window each call, so a per-append trim turned every keystroke
+        # into an O(maxBytes) copy once the 1 MiB window filled up. Trimming
+        # only when we overshoot by a chunk size amortizes the copy and keeps
+        # the absolute-offset contract intact.
         overflow = length(t.buf) - t.maxBytes
-        if overflow > 0
+        if overflow > 16384
             deleteat!(t.buf, 1:overflow)
             t.base += overflow
         end
@@ -142,6 +148,30 @@ mutable struct ReplSession
     # start of the last (possibly half-received) line. Bounds the per-chunk parse
     # to the unresolved region instead of the whole tail.
     sentinelFrom::Int
+    cwd::String
+end
+
+const SESSION_CWD_HOOKS = Vector{Function}()
+addSessionCwdHook!(f::Function) = push!(SESSION_CWD_HOOKS, f)
+
+const _OSC7_RE = r"\e\]7;file://[^/\x07]*(/[^\x07]*)\x07"
+
+function processOsc7!(sess::ReplSession, text::AbstractString)
+    for m in eachmatch(_OSC7_RE, text)
+        path = try URIs.unescapeuri(String(m.captures[1])) catch; String(m.captures[1]) end
+        isempty(path) && continue
+        occursin(r"[\x00-\x1f\x7f]", path) && continue
+        isabspath(path) || startswith(path, "/") || continue
+        sess.cwd = path
+        for f in copy(SESSION_CWD_HOOKS)
+            try
+                Base.invokelatest(f, sess, path)
+            catch err
+                @debug "session cwd hook failed" exception = err
+            end
+        end
+    end
+    return nothing
 end
 
 const DEFAULT_EVAL_TIMEOUT_S = 60.0
@@ -169,14 +199,13 @@ function _oscHookDir()
     mkpath(dir)
     rcPath = joinpath(dir, ".zshrc")
     if !isfile(rcPath) ||
-       !occursin("FLOOTY_OSC133", read(rcPath, String))
+       !occursin("FLOOTY_OSC7", read(rcPath, String))
         open(rcPath, "w") do f
-            println(f, "# FLOOTY_OSC133 v1 - auto-injected shell integration")
+            println(f, "# FLOOTY_OSC133 v2 + FLOOTY_OSC7 - auto-injected shell integration")
             println(f, "# Source the user's real zshrc (ZDOTDIR was redirected).")
             println(f, "setopt no_insecure_rcs 2>/dev/null || true")
             println(f, "[[ -f \$HOME/.zshrc ]] && source \$HOME/.zshrc")
-            println(f, "flooty_precmd()  { printf '\\e]133;D;%d\\a' \$?; " *
-                         "printf '\\e]133;A\\a' }")
+            println(f, raw"""flooty_precmd()  { printf '\e]7;file://%s%s\a' "$HOST" "${PWD// /%20}"; printf '\e]133;D;%d\a' $?; printf '\e]133;A\a' }""")
             println(f, "flooty_preexec() { printf '\\e]133;C\\a' }")
             println(f, "precmd_functions+=(flooty_precmd)")
             println(f, "preexec_functions+=(flooty_preexec)")
@@ -246,7 +275,7 @@ function startReplSession(cmd::Cmd; rows::Int = 24, cols::Int = 80,
                        Dict{String,PendingEval}(), OutputTail(),
                        String(sidecarPath), nothing, false, ReentrantLock(),
                        Function[], OscMarkState(), false, Vector{UInt8}(),
-                       false, false, Vector{UInt8}(), 0)
+                       false, false, Vector{UInt8}(), 0, pwd())
     sess.readerTask = @async sessionReaderLoop(sess)
     if waitPrompt
         (_, ok) = waitForText(() -> tailText(sess.tail),
@@ -405,7 +434,7 @@ const OSC133_SRC_VERSION = "v4-destructive"
 function _oscTrace(line::AbstractString)
     _oscDebug() || return nothing
     try
-        open("/tmp/flooty_osc_dbg.log", "a") do f
+        open(get(ENV, "FLOOTY_OSC_DEBUG_LOG", joinpath(tempdir(), "flooty_osc_dbg.log")), "a") do f
             println(f, round(Int, time() * 1000), " ", line)
         end
     catch
@@ -437,6 +466,12 @@ const ALT_CARRY_BYTES = 16
 "Track whether a full-screen TUI currently owns the terminal (see struct docs)."
 function trackAltScreen!(sess::ReplSession, chunk::Vector{UInt8})
     lock(sess.lock) do
+        # Fast path: no ESC byte in the chunk and no carry from a split sequence:
+        # nothing could have changed the alternate-screen state. Echo-heavy
+        # sessions (plain keystrokes) avoid string allocation + regex per key.
+        if !sess.altScreen && isempty(sess.altCarry) && !(UInt8(0x1b) in chunk)
+            return nothing
+        end
         text = String(vcat(sess.altCarry, chunk))
         lastMark = nothing
         for m in eachmatch(_ALT_SCREEN_RE, text)
@@ -464,6 +499,21 @@ function processOsc133!(sess::ReplSession, chunk::Vector{UInt8})
             deleteat!(sess.oscRawBuf, 1:drop)
             sess.osc.beginPos = max(1, sess.osc.beginPos - drop)
         end
+        # Fast path: no ESC bytes in the new chunk and no open command awaiting
+        # its D mark -> no marks to find or resolve. Keep only the carry window
+        # (a mark could still be split across the next chunk boundary).
+        hasEsc = UInt8(0x1b) in chunk
+        if !sess.osc.pendingOpen && !hasEsc
+            if length(sess.oscRawBuf) > OSC_CARRY_BYTES
+                drop = length(sess.oscRawBuf) - OSC_CARRY_BYTES
+                deleteat!(sess.oscRawBuf, 1:drop)
+                sess.osc.beginPos = max(1, sess.osc.beginPos - drop)
+            end
+            append!(sess.oscRawBuf, chunk)
+            length(sess.oscRawBuf) > OSC_RAW_WINDOW &&
+                deleteat!(sess.oscRawBuf, 1:(length(sess.oscRawBuf) - OSC_RAW_WINDOW))
+            return nothing
+        end
         append!(sess.oscRawBuf, chunk)
         _oscTrace("scan chunk=" * escape_string(String(copy(chunk))))
         overflow = length(sess.oscRawBuf) - OSC_RAW_WINDOW
@@ -473,6 +523,7 @@ function processOsc133!(sess::ReplSession, chunk::Vector{UInt8})
             sess.osc.beginPos = max(1, sess.osc.beginPos - overflow)
         end
         text = String(copy(sess.oscRawBuf))
+        processOsc7!(sess, text)
         # --- mark tracking ----------------------------------------------------
         # Rescan is SAFE because resolution below consumes destructively: every
         # C/D pair up to the last resolved D has been trimmed out, so the
@@ -514,7 +565,13 @@ function processOsc133!(sess::ReplSession, chunk::Vector{UInt8})
         # echo is before it).
         local display::String
         try
-            rawTail = FlootyPTYLayer.tailText(sess.tail)
+            # Only the recent tail is needed: the excerpt is capped to the last
+            # 20000 chars below, so copying the full (up to 1 MiB) tail + regexing
+            # it under sess.lock was wasteful and contended with the UI. The last
+            # 64 KiB always contains the current command's C mark for any normal
+            # output; a larger output just yields the recent tail (still correct).
+            rawTail = FlootyPTYLayer.tailTextFrom(sess.tail,
+                max(0, FlootyPTYLayer.tailEnd(sess.tail) - 65536))
             # Last C mark in the tail (Julia has no findlast(::Regex, ::String)).
             cpos = nothing
             for mm in eachmatch(_OSC133_C_RE, rawTail)
@@ -1390,7 +1447,9 @@ function agentWriteAndWait(sess::ReplSession, code::AbstractString;
             return outcome
         end
         t0 = time()
-        writeToPty(sess.pty, Vector{UInt8}(codeunits(String(code))); source = :agent)
+        payload = Vector{UInt8}(codeunits(String(code)))
+        writeToPty(sess.pty, payload; source = :agent)
+        fireSessionInputHooks!(sessionIdFor(sess), payload)
         deadline = t0 + min(Float64(timeout), 5.0)
         after = before
         switched = false
@@ -1471,8 +1530,9 @@ function agentWriteAndWait(sess::ReplSession, code::AbstractString;
         end
         before = tailEnd(sess.tail)
         t0 = time()
-        writeToPty(sess.pty, Vector{UInt8}(codeunits(string(rstrip(String(code)), '\n')));
-                   source = :agent)
+        payload = Vector{UInt8}(codeunits(string(rstrip(String(code)), '\n')))
+        writeToPty(sess.pty, payload; source = :agent)
+        fireSessionInputHooks!(sessionIdFor(sess), payload)
         deadline = t0 + min(Float64(timeout), Float64(startupS))
         started = false
         interrupted = false
@@ -1540,8 +1600,9 @@ function agentWriteAndWait(sess::ReplSession, code::AbstractString;
         end
         before = tailEnd(sess.tail)
         t0 = time()
-        writeToPty(sess.pty, Vector{UInt8}(codeunits(string(rstrip(String(code)), '\n')));
-                   source = :agent)
+        payload = Vector{UInt8}(codeunits(string(rstrip(String(code)), '\n')))
+        writeToPty(sess.pty, payload; source = :agent)
+        fireSessionInputHooks!(sessionIdFor(sess), payload)
         quietSince = time()
         lastEnd = before
         finished = false
@@ -1650,6 +1711,7 @@ function agentWriteAndWait(sess::ReplSession, code::AbstractString;
     end
     t0 = time()
     writeToPty(sess.pty, payload; source = :agent)
+    fireSessionInputHooks!(sessionIdFor(sess), payload)
 
     pe = lock(sess.lock) do
         sess.pending[id]

@@ -554,6 +554,12 @@ function spawnPty(cmd::Cmd; rows::Int=24, cols::Int=80)
         sleep(SLAVE_HOLD_SECONDS)
         closeQuietly(slaveFd)
     end
+    # Unbounded output queue: the reader thread must NEVER block on put!. A bounded
+    # channel lets a slow consumer's reader thread block on a full queue, and with
+    # several sessions that exhausts the default thread pool (no thread left to run
+    # the consumers' take!) -> process-wide deadlock. Memory is bounded instead at
+    # the WebSocket send layer (the ACK credit gate drops sends when the client is
+    # far behind), so the reader always drains the PTY.
     h = PtyHandle(uuid4(), masterFd, pid, Channel{Vector{UInt8}}(Inf),
                   ReentrantLock(), nothing, true, nothing, useBlockingReader)
     if useBlockingReader

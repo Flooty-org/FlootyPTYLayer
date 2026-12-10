@@ -2271,6 +2271,41 @@
             line-height: 1.4;
         }
         #syntaxEditor .CodeMirror-gutters { display: none; }
+
+        /* ---- models panel + throughput dials --------------------------- */
+        #throughputBox { display: flex; gap: 4px; align-items: center; }
+        #throughputBox[hidden] { display: none; }
+        .throughput-ring {
+            --val: 0;
+            --ring-color: rgba(121, 184, 255, 0.95);
+            width: 18px; height: 18px; border-radius: 50%;
+            background: conic-gradient(var(--ring-color) calc(var(--val) * 1%), rgba(255,255,255,0.12) 0);
+            position: relative; flex: none;
+        }
+        .throughput-ring::after { content: ''; position: absolute; inset: 3px; border-radius: 50%; background: #14151a; }
+        #decodeRing { --ring-color: rgba(127, 209, 160, 0.95); }
+        .throughput-label { font-family: Menlo, Consolas, monospace; font-size: 10px; color: rgba(255,255,255,0.62); white-space: nowrap; }
+        .models-panel-btn { cursor: pointer; }
+        .models-panel {
+            position: absolute; right: 8px; bottom: 30px; z-index: 60;
+            width: 300px; padding: 10px;
+            border-radius: 10px;
+            background: rgba(22, 25, 34, 0.94);
+            border: 1px solid rgba(160, 200, 255, 0.24);
+            box-shadow: 0 16px 40px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.12);
+            -webkit-backdrop-filter: blur(18px) saturate(140%);
+            backdrop-filter: blur(18px) saturate(140%);
+        }
+        .models-panel[hidden] { display: none !important; }
+        .models-panel-head { display: flex; align-items: center; justify-content: space-between; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: rgba(219,230,247,0.6); margin-bottom: 8px; }
+        .models-panel-close { border: 0; background: transparent; color: rgba(255,255,255,0.6); cursor: pointer; font-size: 14px; }
+        .models-panel-body { display: flex; flex-direction: column; gap: 6px; }
+        .models-picker-row { display: block; }
+        .models-picker-row .model-picker { width: 100%; }
+        .models-picker-row .model-picker-btn { width: 100%; justify-content: flex-start; }
+        .model-unload-btn { margin-top: 6px; width: 100%; height: 28px; border-radius: 6px; border: 1px solid rgba(255,120,120,0.3); background: rgba(255,90,90,0.12); color: #ffc0c0; font-size: 11px; cursor: pointer; }
+        .model-unload-btn:hover { background: rgba(255,90,90,0.22); }
+        .model-unload-status { font: 10px Menlo, Consolas, monospace; color: rgba(219,230,247,0.55); min-height: 12px; }
     </style>
     <style>
         .file-tree-panel {
@@ -2707,8 +2742,17 @@
             </div>
         </div>
         <div class="statusbar-right">
-            <div class="status-item" style="display:flex; gap:6px; align-items:center;">
-                <div class="model-picker" id="modelPickerWrap">
+            <div class="status-item throughput-item" id="throughputBox" title="Model throughput">
+                <span class="throughput-ring" id="prefillRing"></span>
+                <span class="throughput-label" id="prefillLabel">– tok/s</span>
+                <span class="throughput-ring" id="decodeRing"></span>
+                <span class="throughput-label" id="decodeLabel">– tok/s</span>
+            </div>
+            <button id="modelsPanelBtn" class="status-item models-panel-btn" type="button" title="Models: select agent/monitor/decision, stop &amp; unload" aria-expanded="false">models</button>
+            <div id="modelsPanel" class="models-panel" hidden>
+                <div class="models-panel-head"><span>Models</span><button id="modelsPanelClose" class="models-panel-close" type="button" aria-label="Close">×</button></div>
+                <div class="models-panel-body">
+                    <div class="models-picker-row"><div class="model-picker" id="modelPickerWrap">
                     <button id="modelPickerBtn" class="model-picker-btn empty" type="button"
                             title="Model for this tab's AGENT (drives the terminal). Applies to the next run."
                             aria-haspopup="listbox" aria-expanded="false">
@@ -2746,6 +2790,9 @@
                         <input type="text" class="mp-search" id="decisionPickerSearch" placeholder="Search models…" autocomplete="off" spellcheck="false" />
                         <div class="mp-list" id="decisionPickerList"></div>
                     </div>
+                </div>
+                <button id="modelUnloadBtn" class="model-unload-btn" type="button" title="Unload the currently loaded model from the GPU">Stop &amp; unload model</button>
+                <div id="modelUnloadStatus" class="model-unload-status"></div>
                 </div>
             </div>
             <button id="sessionBtn" title="New session (sibling of the current one)"
@@ -6893,20 +6940,16 @@
                     const tabNow = terminals[activeTerminalId];
                     if (tabNow) tabNow.model = agentModels.current;   // per-tab memory
                     renderPickers();
-                    // The backend refreshes the endpoint's list in the BACKGROUND
-                    // (a binding must never block on HTTP), so the first answer
-                    // can be empty: ask again shortly instead of showing a dead
-                    // "no models" control.
-                    // The provider-grouped list arrives via a SEPARATE background
-                    // task from the local /v1/models probe, so a first answer can
-                    // be non-empty yet partial (e.g. only local models, no
-                    // OpenRouter entries). Keep asking until the grouped list
-                    // lands; a non-empty flat list alone is not "done".
+                    // Cache-first: the backend serves cached lists immediately and
+                    // refreshes in the background. Do NOT poll aggressively (that
+                    // hammered every provider/SSH on each tab switch). A single
+                    // delayed re-check is enough; later updates arrive via the
+                    // flootyRefreshAgentModels push, and the pickers re-fetch on open.
                     const groups = agentModels.providers || [];
                     if ((!agentModels.available.length || !groups.length) &&
-                        modelFetchRetries < 10) {
+                        modelFetchRetries < 2) {
                         modelFetchRetries++;
-                        setTimeout(refreshAgentModels, 700);
+                        setTimeout(refreshAgentModels, 1200);
                     } else if (groups.length) {
                         modelFetchRetries = 0;
                     }
@@ -6924,6 +6967,56 @@
         // re-renders the pickers instead of leaving a startup-time snapshot.
         window.flootyRefreshAgentModels = function () {
             try { modelFetchRetries = 0; refreshAgentModels(); } catch (e) {}
+        };
+
+        // ---- models panel + throughput dials -------------------------------
+        const modelsPanel = document.getElementById('modelsPanel');
+        const modelsBtn = document.getElementById('modelsPanelBtn');
+        const setModelsOpen = open => {
+            if (!modelsPanel) return;
+            modelsPanel.hidden = !open;
+            modelsBtn && modelsBtn.setAttribute('aria-expanded', String(!!open));
+        };
+        modelsBtn && modelsBtn.addEventListener('click', event => {
+            event.stopPropagation();
+            setModelsOpen(modelsPanel ? modelsPanel.hidden : false);
+        });
+        document.getElementById('modelsPanelClose')?.addEventListener('click', () => setModelsOpen(false));
+        modelsPanel && modelsPanel.addEventListener('click', event => event.stopPropagation());
+        document.addEventListener('click', () => setModelsOpen(false));
+
+        const unloadBtn = document.getElementById('modelUnloadBtn');
+        const unloadStatus = document.getElementById('modelUnloadStatus');
+        unloadBtn && unloadBtn.addEventListener('click', async () => {
+            unloadBtn.disabled = true;
+            if (unloadStatus) unloadStatus.textContent = 'unloading…';
+            try {
+                const r = await callJulia('flootyModelUnload', JSON.stringify({ save: true }));
+                if (unloadStatus) unloadStatus.textContent = r && r.success
+                    ? 'model unloaded' : ('unload failed: ' + ((r && r.error) || 'unknown'));
+            } catch (e) {
+                if (unloadStatus) unloadStatus.textContent = 'unload failed: ' + String(e);
+            } finally {
+                unloadBtn.disabled = false;
+            }
+        });
+
+        window.flootySetThroughput = (prefill, decode, tokens) => {
+            const box = document.getElementById('throughputBox');
+            if (!box) return;
+            const set = (ringId, labelId, value) => {
+                const ring = document.getElementById(ringId);
+                const label = document.getElementById(labelId);
+                if (ring) ring.style.setProperty('--val', Math.min(100, (value / 200) * 100).toFixed(1));
+                if (label) label.textContent = Math.round(value) + ' tok/s';
+            };
+            set('prefillRing', 'prefillLabel', Number(prefill) || 0);
+            set('decodeRing', 'decodeLabel', Number(decode) || 0);
+            box.hidden = false;
+            box.title = 'prefill ' + Math.round(prefill) + ' tok/s · decode ' + Math.round(decode) +
+                        ' tok/s · ' + Math.round(tokens) + ' generated tokens';
+            clearTimeout(window._throughputIdleTimer);
+            window._throughputIdleTimer = setTimeout(() => { box.hidden = true; }, 3000);
         };
 
         // The pickers refresh the endpoint list when the user reaches for the
@@ -7399,7 +7492,11 @@
             if (!panel || !list) return;
             let selectedWorkspacePath = '';
             let workspaceFolders = [];
+            let lightWorkspaceRender = false;
             let searchQuery = '';
+            let fileSearchResults = [];
+            let fileSearchTerm = '';
+            let fileSearchSeq = 0;
             const currentTerminalId = () => {
                 if (activeBrowserId && browserTabs[activeBrowserId]) {
                     const info = browserTabs[activeBrowserId];
@@ -7518,6 +7615,19 @@
                     if (sid) refreshAgentModels();
                     if (typeof refreshFileTreePane === 'function') { try { refreshFileTreePane(); } catch (_) {} }
                 } catch (_) {}
+            };
+            // Light root change (cd): refresh folder chips (root + pin) from the
+            // backend state, but skip the file-tree walk/remount.
+            window.flootyWorkspaceRootChanged = async payload => {
+                try {
+                    const sid = payload && payload.session_id ? String(payload.session_id) : '';
+                    const state = await workspaceCall('workspaceState', { terminal_id: sid || currentTerminalId() });
+                    if (!state || !state.success) return;
+                    workspaceFolders = Array.isArray(state.folders) ? state.folders : [];
+                    lightWorkspaceRender = true;
+                    try { await draw(); } finally { lightWorkspaceRender = false; }
+                    renderAttention(state);
+                } catch (e) {}
             };
             window.handleWorkspaceFileChange = payload => {
                 try {
@@ -7675,11 +7785,19 @@
                 }
             };
             const searchFileMatches = async (term) => {
-                if (!term) return [];
+                if (!term || term.length < 2) {
+                    fileSearchResults = [];
+                    fileSearchTerm = '';
+                    fileSearchSeq += 1;
+                    return;
+                }
+                const seq = ++fileSearchSeq;
                 const res = await callJulia('workspaceSearchFiles', JSON.stringify({
                     terminal_id: currentTerminalId(), query: term
                 })).catch(() => null);
-                return res && Array.isArray(res.files) ? res.files : [];
+                if (seq !== fileSearchSeq) return;   // a newer query superseded this
+                fileSearchResults = res && Array.isArray(res.files) ? res.files : [];
+                fileSearchTerm = term;
             };
             const renderFileMatches = (files) => {
                 if (!files.length) return '';
@@ -7707,13 +7825,13 @@
                 const filtered = workspaceFolders.filter(match);
                 const granted = filtered.filter(f => f.attention !== true);
                 const attention = filtered.filter(f => f.attention === true);
-                const fileMatches = q ? await searchFileMatches(term) : [];
+                const shownFiles = (q && fileSearchTerm === term) ? fileSearchResults : [];
                 const totalFiles = workspaceFolders.reduce((sum, f) => sum + (Number(f.file_count) || 0), 0);
                 const anyTruncated = workspaceFolders.some(f => f.count_truncated === true);
                 if (folderCount) folderCount.textContent = `${workspaceFolders.length} folder${workspaceFolders.length === 1 ? '' : 's'}` +
                     (attention.length ? ` · ${attention.length} need${attention.length === 1 ? 's' : ''} access` : '');
                 if (fileCount) fileCount.textContent = `${totalFiles}${anyTruncated ? '+' : ''} files`;
-                if (!filtered.length && !fileMatches.length) {
+                if (!filtered.length && !shownFiles.length) {
                     list.innerHTML = '<div class="workspace-empty">' + (q ? 'No files or folders match the search.' : 'Empty workspace — drop a folder here or paste below.') + '</div>';
                     return;
                 }
@@ -7721,14 +7839,16 @@
                     const old = list.querySelector('.folder-tree[data-folder-id="' + String(id).replace(/"/g, '\\"') + '"]');
                     if (old) folderScrollPositions.set(String(id), old.scrollTop);
                 }
-                list.innerHTML = renderFileMatches(fileMatches) +
+                list.innerHTML = renderFileMatches(shownFiles) +
                     section('Granted', granted, false) + section('Needs attention', attention, true);
                 list.querySelectorAll('.workspace-file-match').forEach(btn => {
                     btn.addEventListener('click', () => openWorkspaceFile(
                         String(btn.dataset.path || ''), String(btn.dataset.folderId || '')));
                 });
                 list.scrollTop = keepScroll;
-                await remountFolderTrees();
+                // A `cd` root change re-renders folder chips only — never walk
+                // the (possibly huge) file tree just to move the root marker.
+                if (!lightWorkspaceRender) await remountFolderTrees();
                 revealPendingPath();
                 list.scrollTop = keepScroll;
             };
@@ -7981,10 +8101,11 @@
             if (pathInput) pathInput.addEventListener('keydown', ev => {
                 if (ev.key === 'Enter') { ev.preventDefault(); addPath(pathInput.value); }
             });
-            if (search) search.addEventListener('input', flootyDebounce(() => {
+            if (search) search.addEventListener('input', flootyDebounce(async () => {
                 searchQuery = search.value;
+                await searchFileMatches(searchQuery.trim());
                 draw();
-            }, 150));
+            }, 250));
             if (errorClose) errorClose.addEventListener('click', hideError);
             if (dropZone) {
                 dropZone.addEventListener('click', () => { if (pathInput) pathInput.focus(); });
