@@ -1940,6 +1940,12 @@
             flex-direction: column;
             gap: 10px;
         }
+        #agentChatLog .chat-stream-pane {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        #agentChatLog .chat-stream-pane[hidden] { display: none !important; }
         #agentChatLog .chat-empty {
             margin: auto;
             color: rgba(255, 255, 255, 0.3);
@@ -2384,7 +2390,7 @@
         .file-tree-sl sl-tree-item::part(label) { color: inherit; font: 11px/1.35 var(--mono, ui-monospace, monospace); }
         .file-tree-sl .file-tree-icon { width: 15px; height: 15px; color: rgba(121,184,255,0.85); }
         .file-tree-sl .file-tree-icon svg { display: block; width: 15px; height: 15px; }
-        .file-tree-sl .file-tree-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .file-tree-sl .file-tree-name { display: inline-flex; align-items: center; gap: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
         .file-tree-sl sl-tree-item[data-is-dir="true"] > .file-tree-icon { color: #e5c07b; }
         .file-tree-sl sl-tree-item::part(item):focus-visible { outline: 1px solid rgba(121,184,255,0.55); outline-offset: -1px; }
         .file-tree-sl-host { flex: 1; min-height: 0; overflow: hidden; }
@@ -5589,6 +5595,7 @@
             const chat = chatArray(info, 'agent');
             let b = info._streamBubbles[role];
             if (b && chat.indexOf(b) < 0) b = null;      // trim/clear dropped it
+            if (b && b.streaming === false) b = null;    // finalized: start a fresh bubble next turn
             if (!b) {
                 b = { role: role, text: '', at: Date.now(), streaming: true };
                 chat.push(b);
@@ -5642,6 +5649,7 @@
             b.text = body;               // authoritative full text (idempotent)
             b.streaming = false;
             b.at = Date.now();
+            if (info._streamBubbles) delete info._streamBubbles[role];
             if (isChatInfoActive(info)) {
                 info.progress = '';
                 renderActiveProgress();
@@ -5713,8 +5721,8 @@
             }
             // Patch the block that is already on screen instead of rebuilding the
             // transcript, so a block the user opened stays open.
-            const el = document.getElementById('agentChatLog');
-            const node = el ? el.querySelectorAll('.chat-msg')[index] : null;
+            const pane = chatPanes.get(chatPaneKey(activeChatInfo(), 'agent'));
+            const node = pane ? pane.querySelectorAll('.chat-msg')[index] : null;
             if (node) updateToolNode(node, filled);
         }
 
@@ -5874,7 +5882,34 @@
         // a tab switch or a cap trim, and follows the tail ONLY when the user
         // was already at the bottom (normal chat behavior).
         let chatRenderedFor = null;
+        let chatRebuild = null;   // { key, chat, index, el } while a trimmed pane rebuilds
         let chatRendering = false;
+        // Persistent DOM per (surface, stream): switching tabs only toggles
+        // visibility — transcripts (and scroll) are maintained, never rebuilt.
+        const chatPanes = new Map();
+        function chatPaneKey(info, stream) {
+            if (info) {
+                for (const [id, bi] of Object.entries(browserTabs)) if (bi === info) return 'browser:' + id + ':' + stream;
+                for (const [id, ci] of Object.entries(chatTabs)) if (ci === info) return 'chat:' + id + ':' + stream;
+                if (info === CHAT_ONLY) return 'term:chat-only:' + stream;
+                return 'term:' + (info.id || activeTerminalId || 'chat-only') + ':' + stream;
+            }
+            return 'term:' + (activeTerminalId || 'chat-only') + ':' + stream;
+        }
+        function chatPaneFor(info, stream, el) {
+            const key = chatPaneKey(info, stream);
+            let pane = chatPanes.get(key);
+            if (!pane) {
+                pane = document.createElement('div');
+                pane.className = 'chat-stream-pane';
+                pane.dataset.key = key;
+                pane.dataset.fresh = '1';
+                chatPanes.set(key, pane);
+            }
+            if (pane.parentElement !== el) el.appendChild(pane);
+            chatPanes.forEach((p, k) => { p.hidden = (k !== key); });
+            return { pane, key };
+        }
         let chatRenderScheduled = false;
         let chatRenderTimer = 0;
         const CHAT_RENDER_MS = 50;
@@ -5912,27 +5947,46 @@
             flushParkedChat(info);
             const stream = chatStreamOf(info);
             const chat = info ? chatArray(info, stream) : [];
-            // Key by the ACTIVE SURFACE, not the last PTY: a chat/browser tab
-            // leaves activeTerminalId unchanged, so terminal->chat->terminal
-            // produced the same key and appended the two transcripts.
-            const key = (activeBrowserId ? 'browser:' + activeBrowserId
-                       : activeChatId ? 'chat:' + activeChatId
-                       : 'term:' + (activeTerminalId || 'chat-only')) + ':' + stream;
+            // Persistent pane per surface+stream: switching only toggles
+            // visibility (no rebuild), so DOM/scroll state is maintained.
+            const { pane, key } = chatPaneFor(info, stream, el);
             const trimmed = info &&
                 (stream === 'terminal' ? info.terminalMonitorChatTrimmed :
                  stream === 'monitor' ? info.monitorChatTrimmed : info.chatTrimmed);
             const atBottom = (el.scrollHeight - el.scrollTop - el.clientHeight) < 40;
-            if (chatRenderedFor !== key || trimmed) {
-                el.textContent = '';   // tab/stream switch, or the cap dropped history
+            if (trimmed) {
+                pane.textContent = '';   // cap dropped history: rebuild this pane
                 chatRenderedFor = key;
                 if (info) {
                     if (stream === 'terminal') info.terminalMonitorChatTrimmed = false;
                     else if (stream === 'monitor') info.monitorChatTrimmed = false;
                     else info.chatTrimmed = false;
                 }
+                // Rebuild in slices: a full synchronous pass (DOM + markdown for
+                // every message) froze the UI when switching monitor tabs.
+                chatRebuild = { key, chat: chat.slice(), index: 0, el: pane };
             }
-            const shown = el.querySelectorAll('.chat-msg').length;
-            const placeholder = el.querySelector('.chat-empty');
+            if (pane.dataset.fresh === '1') {
+                delete pane.dataset.fresh;
+                if (!chatRebuild) chatRebuild = { key, chat: chat.slice(), index: 0, el: pane };
+            }
+            if (chatRebuild) {
+                const rb = chatRebuild;
+                if (rb.key !== key) {
+                    chatRebuild = null;
+                } else {
+                    const end = Math.min(rb.chat.length, rb.index + 20);
+                    for (let i = rb.index; i < end; i++) rb.el.appendChild(chatMessageNode(rb.chat[i]));
+                    rb.index = end;
+                    if (rb.index < rb.chat.length) {
+                        requestAnimationFrame(() => { if (chatRebuild === rb) renderActiveAgentChatIn(el); });
+                        return;
+                    }
+                    chatRebuild = null;
+                }
+            }
+            const shown = pane.querySelectorAll('.chat-msg').length;
+            const placeholder = pane.querySelector('.chat-empty');
             if (!chat.length) {
                 if (!placeholder) {
                     const ph = document.createElement('div');
@@ -5944,15 +5998,15 @@
                             : stream === 'monitor'
                                 ? 'No chat monitor messages yet.'
                                 : 'No agent messages yet.');
-                    el.appendChild(ph);
+                    pane.appendChild(ph);
                 }
                 return;
             }
             if (placeholder) placeholder.remove();
             for (let i = shown; i < chat.length; i++) {
-                el.appendChild(chatMessageNode(chat[i]));
+                pane.appendChild(chatMessageNode(chat[i]));
             }
-            const lastNode = el.lastElementChild;
+            const lastNode = pane.lastElementChild;
             const lastMsg = chat[chat.length - 1];
             if (lastMsg && lastMsg.role === 'tool') {
                 updateToolNode(lastNode, lastMsg);
@@ -7930,14 +7984,13 @@
                             (ty === '' && Array.isArray(e.children) && e.children.length > 0);
                         it.dataset.isDir = String(dir);
                         const ic = document.createElement('span');
-                        ic.setAttribute('slot', 'icon');
                         ic.className = 'file-tree-icon';
                         ic.style.color = dir ? '#c9a86a' : fileTreePickFileIcon(e.name || '');
                         ic.innerHTML = dir ? ICON_FOLDER_OPEN : fileTreeIconSvg(e.name || '');
                         const lb = document.createElement('span');
                         lb.className = 'file-tree-name';
-                        lb.textContent = String(e.name || '');
-                        it.append(ic, lb);
+                        lb.append(ic, document.createTextNode(String(e.name || '')));
+                        it.append(lb);
                         if (dir) {
                             const kids = Array.isArray(e.children) ? e.children : [];
                             if (kids.length) {
@@ -8359,7 +8412,6 @@
                     fileTreeCollapsed.has(collapseKey(folderId, entry.path)) ||
                     (entry.loaded !== true && !(entry.children && entry.children.length)));
                 const icon = document.createElement('span');
-                icon.setAttribute('slot', 'icon');
                 icon.className = 'file-tree-icon';
                 icon.style.color = isDirectory ? '#c9a86a' : fileTreePickFileIcon(entry.name || '');
                 icon.innerHTML = isDirectory
@@ -8367,8 +8419,10 @@
                     : fileTreeIconSvg(entry.name || '');
                 const label = document.createElement('span');
                 label.className = 'file-tree-name';
-                label.textContent = String(entry.name || '');
-                item.append(icon, label);
+                // This Shoelace build has no icon slot: put the icon inline in
+                // the default (label) slot so it actually renders.
+                label.append(icon, document.createTextNode(String(entry.name || '')));
+                item.append(label);
                 if (isDirectory) {
                     try { item.expanded = !collapsed; } catch (_) {}
                     if (entry.loaded === true || (entry.children && entry.children.length)) {
