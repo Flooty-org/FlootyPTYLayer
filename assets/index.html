@@ -1441,12 +1441,14 @@
         }
         .context-meter > span { display: block; height: 100%; width: 0%; transition: width 180ms ease; }
         #contextIn { background: rgba(127, 209, 160, 0.9); }
-        #contextPrefill {
+        #contextPrefill { background: rgba(229, 184, 75, 0.95); }
+        #contextOut { background: rgba(121, 184, 255, 0.95); }
+        .context-meter.prefilling #contextPrefill {
             background: repeating-linear-gradient(45deg, rgba(229, 184, 75, 0.95) 0 4px, rgba(229, 184, 75, 0.5) 4px 8px);
             animation: contextStripe 0.7s linear infinite;
         }
-        #contextOut { background: rgba(121, 184, 255, 0.95); }
-        .context-meter.prefilling #contextIn {
+        /* Fallback when the fresh-prompt delta estimates to 0: stripe the In segment itself. */
+        .context-meter.prefilling.no-delta #contextIn {
             background: repeating-linear-gradient(45deg, rgba(229, 184, 75, 0.95) 0 4px, rgba(229, 184, 75, 0.5) 4px 8px);
             animation: contextStripe 0.7s linear infinite;
         }
@@ -7378,18 +7380,24 @@
             el.classList.remove('is-off');
             const tp = window._lastThroughput || {};
             const outTok = Number(tp.tokens) || 0;
-            // Partition of CURRENT usage: In = prompt+history already in context
-            // (striped while prefilling), Out = generated this turn, rest = free.
+            const promptTok = Number(tp.promptTokens) || 0;
             const prefilling = tp.phase === 'prefill';
-            const prefTok = 0;
-            const ratio = limit > 0 ? Math.min(1, (tokens + outTok) / limit) : 0;
+            // Partition of CURRENT usage — the segments sum to the used size,
+            // the unfilled remainder is free space to the max:
+            //   In      = context the loop already reported (system/history/prior turns)
+            //   Prefill = fresh prompt this call adds beyond that (prompt total - In);
+            //             striped while prefilling, solid amber once decode starts
+            //   Out     = generated this call
+            const prefTok = Math.max(0, Math.round(promptTok - tokens));
+            const usedTok = tokens + prefTok + outTok;
+            const ratio = limit > 0 ? Math.min(1, usedTok / limit) : 0;
             const pct = limit > 0 ? Math.round(ratio * 100) : 0;
             const seg = (id, n) => { const s = document.getElementById(id); if (s) s.style.width = (limit > 0 ? Math.min(100, (n / limit) * 100) : 0).toFixed(1) + '%'; };
             seg('contextIn', tokens);
             seg('contextPrefill', prefTok);
             seg('contextOut', outTok);
             const meter = el.querySelector('.context-meter');
-            if (meter) meter.className = 'context-meter' + (prefilling ? ' prefilling' : '') + (ratio >= 0.85 ? ' hot' : ratio >= 0.6 ? ' warn' : '');
+            if (meter) meter.className = 'context-meter' + (prefilling ? ' prefilling' : '') + (prefilling && prefTok === 0 ? ' no-delta' : '') + (ratio >= 0.85 ? ' hot' : ratio >= 0.6 ? ' warn' : '');
             const text = document.getElementById('contextUsageText');
             if (text) {
                 text.textContent = limit > 0
@@ -7398,8 +7406,8 @@
                     : 'ctx ' + formatContextTokens(tokens);
             }
             el.title = limit > 0
-                ? 'Context: ' + tokens + ' in + ' + outTok + ' out / max ' + limit +
-                  ' estimated tokens (' + pct + '%). Auto-compacts at 85%.'
+                ? 'Context: ' + tokens + ' in + ' + prefTok + ' prefill + ' + outTok + ' out / max ' + limit +
+                  ' estimated tokens (' + pct + '% used). Auto-compacts at 85%.'
                 : 'Context: ' + tokens + ' estimated tokens.';
         }
 
