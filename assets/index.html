@@ -1446,6 +1446,10 @@
             animation: contextStripe 0.7s linear infinite;
         }
         #contextOut { background: rgba(121, 184, 255, 0.95); }
+        .context-meter.prefilling #contextIn {
+            background: repeating-linear-gradient(45deg, rgba(229, 184, 75, 0.95) 0 4px, rgba(229, 184, 75, 0.5) 4px 8px);
+            animation: contextStripe 0.7s linear infinite;
+        }
         @keyframes contextStripe { to { background-position: 11px 0; } }
         .context-meter.hot #contextOut { background: rgba(241, 76, 76, 0.95); }
         .context-meter.warn #contextOut { background: rgba(229, 184, 75, 0.95); }
@@ -7374,7 +7378,10 @@
             el.classList.remove('is-off');
             const tp = window._lastThroughput || {};
             const outTok = Number(tp.tokens) || 0;
-            const prefTok = tp.phase === 'prefill' ? (Number(tp.promptTokens) || 0) : 0;
+            // Partition of CURRENT usage: In = prompt+history already in context
+            // (striped while prefilling), Out = generated this turn, rest = free.
+            const prefilling = tp.phase === 'prefill';
+            const prefTok = 0;
             const ratio = limit > 0 ? Math.min(1, (tokens + outTok) / limit) : 0;
             const pct = limit > 0 ? Math.round(ratio * 100) : 0;
             const seg = (id, n) => { const s = document.getElementById(id); if (s) s.style.width = (limit > 0 ? Math.min(100, (n / limit) * 100) : 0).toFixed(1) + '%'; };
@@ -7382,7 +7389,7 @@
             seg('contextPrefill', prefTok);
             seg('contextOut', outTok);
             const meter = el.querySelector('.context-meter');
-            if (meter) meter.className = 'context-meter' + (ratio >= 0.85 ? ' hot' : ratio >= 0.6 ? ' warn' : '');
+            if (meter) meter.className = 'context-meter' + (prefilling ? ' prefilling' : '') + (ratio >= 0.85 ? ' hot' : ratio >= 0.6 ? ' warn' : '');
             const text = document.getElementById('contextUsageText');
             if (text) {
                 text.textContent = limit > 0
