@@ -6492,7 +6492,22 @@
         document.getElementById('assistSend').addEventListener('click', submitAssist);
         if (assistCm) {
             assistCm.on('keydown', (_cm, e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
+                if (e.key === 'Escape') {
+                    // ESC in the chat interrupts the DRIVER agent: Julia cancels
+                    // its in-flight model call (monitor and user input are
+                    // untouched). With no call in flight it hands the REPL to
+                    // the user instead — same as the Agent/User switch.
+                    e.preventDefault();
+                    callJulia('flootyInterruptDriver', JSON.stringify({
+                        terminal_session_id: focusedSessionId(),
+                        session_id: activeBrowserId || activeChatId ||
+                            ((!activeTerminalId || !terminals[activeTerminalId]) ? CHAT_SESSION_ID : null)
+                    }))
+                    .then(r => { if (!(r && (r.interrupted || r.paused))) { try { window.flootyDebug && window.flootyDebug(
+                        'interruptDriver: ' + JSON.stringify(r)); } catch (err) {} } })
+                    .catch(err => { try { window.flootyDebug && window.flootyDebug(
+                        'interruptDriver threw: ' + err); } catch (_e) {} });
+                } else if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
                     submitAssist();
                 }
