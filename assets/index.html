@@ -1449,7 +1449,15 @@
         @keyframes contextStripe { to { background-position: 11px 0; } }
         .context-meter.hot #contextOut { background: rgba(241, 76, 76, 0.95); }
         .context-meter.warn #contextOut { background: rgba(229, 184, 75, 0.95); }
-        /* Throughput dials: always visible; grey when idle, pulsing while prefilling. */
+        /* Status items never reflow: reserve fixed space, toggle visibility only. */
+        #contextUsage, #throughputBox, #monitorConfidence { flex: none; }
+        #contextUsage.is-off, #throughputBox.is-off, #monitorConfidence.is-off { visibility: hidden !important; }
+        #contextUsageText { display: inline-block; min-width: 176px; text-align: right; font-variant-numeric: tabular-nums; }
+        #throughputBox { min-width: 176px; justify-content: flex-end; }
+        .throughput-label { display: inline-block; min-width: 66px; font-variant-numeric: tabular-nums; }
+        #monitorConfidence { min-width: 96px; }
+        #confidenceLabel { display: inline-block; min-width: 66px; font-variant-numeric: tabular-nums; }
+        /* Throughput dials: visible once active; grey when idle, pulsing while prefilling. */
         #throughputBox.idle .throughput-ring { filter: grayscale(1); opacity: 0.45; }
         #throughputBox.idle .throughput-label { color: rgba(255, 255, 255, 0.35); }
         #throughputBox.prefilling #prefillRing { animation: throughputPulse 1.1s ease-in-out infinite; }
@@ -2742,19 +2750,19 @@
             <div class="status-item">
                 <span id="status-cwd">~</span>
             </div>
-            <div class="status-item" id="contextUsage" hidden>
+            <div class="status-item is-off" id="contextUsage">
                 <span class="context-meter" aria-hidden="true">
                     <span id="contextIn"></span><span id="contextPrefill"></span><span id="contextOut"></span>
                 </span>
                 <span id="contextUsageText"></span>
             </div>
-            <div class="status-item" id="monitorConfidence" hidden>
+            <div class="status-item is-off" id="monitorConfidence">
                 <span class="confidence-ring" id="confidenceRing"></span>
                 <span id="confidenceLabel"></span>
             </div>
         </div>
         <div class="statusbar-right">
-            <div class="status-item throughput-item idle" id="throughputBox" title="Model throughput" hidden>
+            <div class="status-item throughput-item idle is-off" id="throughputBox" title="Model throughput">
                 <span class="throughput-ring" id="prefillRing"></span>
                 <span class="throughput-label" id="prefillLabel">– tok/s</span>
                 <span class="throughput-ring" id="decodeRing"></span>
@@ -7085,7 +7093,7 @@
                 if (prefillLabel) prefillLabel.textContent = Math.round(prefill) + ' tok/s';
                 if (decodeLabel) decodeLabel.textContent = Math.round(decode) + ' tok/s';
             }
-            box.hidden = false;
+            box.classList.remove('is-off');
             box.classList.remove('idle');
             box.classList.toggle('prefilling', prefilling);
             box.title = prefilling
@@ -7360,10 +7368,10 @@
             const tokens = info && info.contextTokens;
             const limit = (info && info.contextLimit) || 0;
             if (tokens === undefined || tokens === null || tokens === 0) {
-                el.hidden = true;
+                el.classList.add('is-off');
                 return;
             }
-            el.hidden = false;
+            el.classList.remove('is-off');
             const tp = window._lastThroughput || {};
             const outTok = Number(tp.tokens) || 0;
             const prefTok = tp.phase === 'prefill' ? (Number(tp.promptTokens) || 0) : 0;
@@ -7394,7 +7402,7 @@
             const info = activeChatInfo();
             const value = info && info.monitorConfidence;
             if (value === undefined || value === null) {
-                box.hidden = true;
+                box.classList.add('is-off');
                 return;
             }
             const source = String(info.monitorConfidenceSource || 'monitor');
@@ -7406,7 +7414,7 @@
                              trajectory: 'rgba(177,140,255,0.95)',
                              prompt: 'rgba(229,184,75,0.95)',
                              preferences: 'rgba(229,229,16,0.9)' };
-            box.hidden = false;
+            box.classList.remove('is-off');
             const ring = document.getElementById('confidenceRing');
             if (ring) {
                 ring.style.setProperty('--conf', value.toFixed(1));
