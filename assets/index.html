@@ -2334,6 +2334,8 @@
         .model-unload-btn { margin-top: 6px; width: 100%; height: 28px; border-radius: 6px; border: 1px solid rgba(255,120,120,0.3); background: rgba(255,90,90,0.12); color: #ffc0c0; font-size: 11px; cursor: pointer; }
         .model-unload-btn:hover { background: rgba(255,90,90,0.22); }
         .model-unload-status { font: 10px Menlo, Consolas, monospace; color: rgba(219,230,247,0.55); min-height: 12px; }
+        .models-toggle-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: rgba(219,230,247,0.85); cursor: pointer; padding: 2px 0; }
+        .models-toggle-row input { accent-color: #79b8ff; margin: 0; }
     </style>
     <style>
         .file-tree-panel {
@@ -2819,6 +2821,11 @@
                         <div class="mp-list" id="decisionPickerList"></div>
                     </div>
                 </div>
+                <label class="models-toggle-row" title="Ambient monitors (trajectory + chat watchers) spend model calls continuously. Off = driver only, saves tokens.">
+                    <input type="checkbox" id="monitorsToggle" checked />
+                    <span>Monitors (ambient watchers)</span>
+                    <span id="monitorsToggleStatus" class="model-unload-status"></span>
+                </label>
                 <button id="modelUnloadBtn" class="model-unload-btn" type="button" title="Unload the currently loaded model from the GPU">Stop &amp; unload model</button>
                 <div id="modelUnloadStatus" class="model-unload-status"></div>
                 </div>
@@ -7067,6 +7074,7 @@
             if (!modelsPanel) return;
             modelsPanel.hidden = !open;
             modelsBtn && modelsBtn.setAttribute('aria-expanded', String(!!open));
+            if (open && typeof refreshMonitorsToggle === 'function') refreshMonitorsToggle();
         };
         modelsBtn && modelsBtn.addEventListener('click', event => {
             event.stopPropagation();
@@ -7089,6 +7097,32 @@
                 if (unloadStatus) unloadStatus.textContent = 'unload failed: ' + String(e);
             } finally {
                 unloadBtn.disabled = false;
+            }
+        });
+
+        // ---- monitors toggle (cost control: driver-only mode) -------------
+        const monitorsToggle = document.getElementById('monitorsToggle');
+        const monitorsToggleStatus = document.getElementById('monitorsToggleStatus');
+        async function refreshMonitorsToggle() {
+            if (!monitorsToggle) return;
+            try {
+                const r = await callJulia('flootyMonitorsState', JSON.stringify({}));
+                if (r && typeof r.enabled === 'boolean') monitorsToggle.checked = r.enabled;
+                if (monitorsToggleStatus) {
+                    monitorsToggleStatus.textContent = monitorsToggle.checked ? '' : 'driver only — monitors off';
+                }
+            } catch (e) {}
+        }
+        monitorsToggle && monitorsToggle.addEventListener('change', async () => {
+            const on = monitorsToggle.checked;
+            if (monitorsToggleStatus) monitorsToggleStatus.textContent = on ? 'starting monitors…' : 'stopping monitors…';
+            try {
+                const r = await callJulia('flootyToggleMonitors', JSON.stringify({ enabled: on }));
+                if (monitorsToggleStatus) {
+                    monitorsToggleStatus.textContent = (r && r.enabled) ? '' : 'driver only — monitors off';
+                }
+            } catch (e) {
+                if (monitorsToggleStatus) monitorsToggleStatus.textContent = 'toggle failed: ' + String(e);
             }
         });
 
