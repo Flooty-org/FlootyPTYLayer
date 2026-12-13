@@ -8882,12 +8882,9 @@
             const entry = currentEntry(tabEntries());
             const entryParent = entry && entry.parent ? String(entry.parent) : '';
             const parentId = entryParent || String(treeId || '');
-            const preview = await callJulia('flootyPreviewKind', JSON.stringify({ path: cleanPath })).catch(() => null);
-            const previewKind = preview && preview.kind ? String(preview.kind) : 'text';
-            if (previewKind === 'markdown') {
-                openMarkdownPreview(result.content || '', cleanPath, parentId);
-                return;
-            }
+            // Markdown opens in the EDITOR by default (languageForPath maps it
+            // to the markdown grammar). Browser preview is opt-in via the eye
+            // button on the editor tab (openMarkdownPreview, editor.mjs).
             if (!sessionId) {
                 const name = cleanPath.split(/[\\/]/).pop() || 'Editor';
                 const openedPath = result.path ? String(result.path) : cleanPath;
