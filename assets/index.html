@@ -1438,8 +1438,10 @@
             overflow: hidden;
             flex: none;
             display: flex;
+            /* Gaps between segments read as | separators: [ in | prefill | out ] */
+            gap: 2px;
         }
-        .context-meter > span { display: block; height: 100%; width: 0%; transition: width 180ms ease; }
+        .context-meter > span { display: block; height: 100%; width: 0%; flex: none; transition: width 180ms ease; }
         #contextIn { background: rgba(127, 209, 160, 0.9); }
         #contextPrefill { background: rgba(229, 184, 75, 0.95); }
         #contextOut { background: rgba(121, 184, 255, 0.95); }
@@ -7389,8 +7391,11 @@
             //             striped while prefilling, solid amber once decode starts
             //   Out     = generated this call
             const prefTok = Math.max(0, Math.round(promptTok - tokens));
-            const usedTok = tokens + prefTok + outTok;
-            const ratio = limit > 0 ? Math.min(1, usedTok / limit) : 0;
+            // Text/ratio use the PROMPT size only (in + prefill): stable for the
+            // whole call. Output growth shows in the bar segment, not as a
+            // changing "+ N out" value in the text.
+            const promptUsedTok = tokens + prefTok;
+            const ratio = limit > 0 ? Math.min(1, promptUsedTok / limit) : 0;
             const pct = limit > 0 ? Math.round(ratio * 100) : 0;
             const seg = (id, n) => { const s = document.getElementById(id); if (s) s.style.width = (limit > 0 ? Math.min(100, (n / limit) * 100) : 0).toFixed(1) + '%'; };
             seg('contextIn', tokens);
@@ -7400,14 +7405,14 @@
             if (meter) meter.className = 'context-meter' + (prefilling ? ' prefilling' : '') + (prefilling && prefTok === 0 ? ' no-delta' : '') + (ratio >= 0.85 ? ' hot' : ratio >= 0.6 ? ' warn' : '');
             const text = document.getElementById('contextUsageText');
             if (text) {
-                text.textContent = limit > 0
-                    ? 'ctx ' + formatContextTokens(tokens) + ' + ' + formatContextTokens(outTok) +
-                      ' out / ' + formatContextTokens(limit) + ' (' + pct + '%)'
-                    : 'ctx ' + formatContextTokens(tokens);
+                const label = limit > 0
+                    ? 'ctx ' + formatContextTokens(promptUsedTok) + ' / ' + formatContextTokens(limit) + ' (' + pct + '%)'
+                    : 'ctx ' + formatContextTokens(promptUsedTok);
+                if (text.textContent !== label) text.textContent = label;
             }
             el.title = limit > 0
                 ? 'Context: ' + tokens + ' in + ' + prefTok + ' prefill + ' + outTok + ' out / max ' + limit +
-                  ' estimated tokens (' + pct + '% used). Auto-compacts at 85%.'
+                  ' estimated tokens (' + pct + '% prompt). Auto-compacts at 85%.'
                 : 'Context: ' + tokens + ' estimated tokens.';
         }
 
