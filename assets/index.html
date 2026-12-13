@@ -1431,23 +1431,29 @@
            (`ctx 12.3k/1M (1%)`). It is per ACTIVE session/tab. */
         #contextUsage[hidden] { display: none; }
         .context-meter {
-            width: 58px;
+            width: 72px;
             height: 6px;
             border-radius: 3px;
             background: rgba(255, 255, 255, 0.13);
             overflow: hidden;
             flex: none;
+            display: flex;
         }
-        #contextUsageFill {
-            display: block;
-            width: 0%;
-            height: 100%;
-            border-radius: inherit;
-            background: rgba(127, 209, 160, 0.9);
-            transition: width 180ms ease, background 180ms ease;
+        .context-meter > span { display: block; height: 100%; width: 0%; transition: width 180ms ease; }
+        #contextIn { background: rgba(127, 209, 160, 0.9); }
+        #contextPrefill {
+            background: repeating-linear-gradient(45deg, rgba(229, 184, 75, 0.95) 0 4px, rgba(229, 184, 75, 0.5) 4px 8px);
+            animation: contextStripe 0.7s linear infinite;
         }
-        #contextUsageFill.warn { background: rgba(229, 184, 75, 0.95); }
-        #contextUsageFill.hot  { background: rgba(241, 76, 76, 0.95); }
+        #contextOut { background: rgba(121, 184, 255, 0.95); }
+        @keyframes contextStripe { to { background-position: 11px 0; } }
+        .context-meter.hot #contextOut { background: rgba(241, 76, 76, 0.95); }
+        .context-meter.warn #contextOut { background: rgba(229, 184, 75, 0.95); }
+        /* Throughput dials: always visible; grey when idle, pulsing while prefilling. */
+        #throughputBox.idle .throughput-ring { filter: grayscale(1); opacity: 0.45; }
+        #throughputBox.idle .throughput-label { color: rgba(255, 255, 255, 0.35); }
+        #throughputBox.prefilling #prefillRing { animation: throughputPulse 1.1s ease-in-out infinite; }
+        @keyframes throughputPulse { 0%, 100% { opacity: 0.45; } 50% { opacity: 1; } }
         #contextUsageText {
             font-family: Menlo, Consolas, monospace;
             color: rgba(255, 255, 255, 0.6);
@@ -2738,7 +2744,7 @@
             </div>
             <div class="status-item" id="contextUsage" hidden>
                 <span class="context-meter" aria-hidden="true">
-                    <span id="contextUsageFill"></span>
+                    <span id="contextIn"></span><span id="contextPrefill"></span><span id="contextOut"></span>
                 </span>
                 <span id="contextUsageText"></span>
             </div>
@@ -2748,7 +2754,7 @@
             </div>
         </div>
         <div class="statusbar-right">
-            <div class="status-item throughput-item" id="throughputBox" title="Model throughput">
+            <div class="status-item throughput-item idle" id="throughputBox" title="Model throughput">
                 <span class="throughput-ring" id="prefillRing"></span>
                 <span class="throughput-label" id="prefillLabel">– tok/s</span>
                 <span class="throughput-ring" id="decodeRing"></span>
@@ -7055,22 +7061,43 @@
             }
         });
 
-        window.flootySetThroughput = (prefill, decode, tokens) => {
+        window.flootySetThroughput = (prefill, decode, tokens, phase, elapsed, promptTokens) => {
             const box = document.getElementById('throughputBox');
             if (!box) return;
-            const set = (ringId, labelId, value) => {
-                const ring = document.getElementById(ringId);
-                const label = document.getElementById(labelId);
-                if (ring) ring.style.setProperty('--val', Math.min(100, (value / 200) * 100).toFixed(1));
-                if (label) label.textContent = Math.round(value) + ' tok/s';
+            const prefilling = String(phase || '') === 'prefill';
+            window._lastThroughput = {
+                prefill: Number(prefill) || 0, decode: Number(decode) || 0,
+                tokens: Number(tokens) || 0, phase: prefilling ? 'prefill' : 'decode',
+                elapsed: Number(elapsed) || 0, promptTokens: Number(promptTokens) || 0
             };
-            set('prefillRing', 'prefillLabel', Number(prefill) || 0);
-            set('decodeRing', 'decodeLabel', Number(decode) || 0);
+            const prefillRing = document.getElementById('prefillRing');
+            const prefillLabel = document.getElementById('prefillLabel');
+            const decodeRing = document.getElementById('decodeRing');
+            const decodeLabel = document.getElementById('decodeLabel');
+            if (prefilling) {
+                if (prefillLabel) prefillLabel.textContent = 'prefill ' + Math.round(promptTokens) + ' tok';
+                if (prefillRing) prefillRing.style.setProperty('--val', '35');
+                if (decodeLabel) decodeLabel.textContent = Math.round(elapsed) + 's';
+                if (decodeRing) decodeRing.style.setProperty('--val', '0');
+            } else {
+                if (prefillRing) prefillRing.style.setProperty('--val', Math.min(100, ((Number(prefill) || 0) / 200) * 100).toFixed(1));
+                if (decodeRing) decodeRing.style.setProperty('--val', Math.min(100, ((Number(decode) || 0) / 200) * 100).toFixed(1));
+                if (prefillLabel) prefillLabel.textContent = Math.round(prefill) + ' tok/s';
+                if (decodeLabel) decodeLabel.textContent = Math.round(decode) + ' tok/s';
+            }
             box.hidden = false;
-            box.title = 'prefill ' + Math.round(prefill) + ' tok/s · decode ' + Math.round(decode) +
-                        ' tok/s · ' + Math.round(tokens) + ' generated tokens';
+            box.classList.remove('idle');
+            box.classList.toggle('prefilling', prefilling);
+            box.title = prefilling
+                ? 'Prefilling ' + Math.round(promptTokens) + ' tokens (' + Math.round(elapsed) + 's)…'
+                : 'prefill ' + Math.round(prefill) + ' tok/s · decode ' + Math.round(decode) +
+                  ' tok/s · ' + Math.round(tokens) + ' generated tokens';
+            try { renderContextUsage(); } catch (e) {}
             clearTimeout(window._throughputIdleTimer);
-            window._throughputIdleTimer = setTimeout(() => { box.hidden = true; }, 3000);
+            window._throughputIdleTimer = setTimeout(() => {
+                box.classList.add('idle');
+                box.classList.remove('prefilling');
+            }, 3000);
         };
 
         // The pickers refresh the endpoint list when the user reaches for the
@@ -7337,23 +7364,27 @@
                 return;
             }
             el.hidden = false;
-            const ratio = limit > 0 ? Math.min(1, tokens / limit) : 0;
+            const tp = window._lastThroughput || {};
+            const outTok = Number(tp.tokens) || 0;
+            const prefTok = tp.phase === 'prefill' ? (Number(tp.promptTokens) || 0) : 0;
+            const ratio = limit > 0 ? Math.min(1, (tokens + outTok) / limit) : 0;
             const pct = limit > 0 ? Math.round(ratio * 100) : 0;
-            const fill = document.getElementById('contextUsageFill');
-            if (fill) {
-                fill.style.width = (ratio * 100).toFixed(1) + '%';
-                fill.className = ratio >= 0.85 ? 'hot' : ratio >= 0.6 ? 'warn' : '';
-            }
+            const seg = (id, n) => { const s = document.getElementById(id); if (s) s.style.width = (limit > 0 ? Math.min(100, (n / limit) * 100) : 0).toFixed(1) + '%'; };
+            seg('contextIn', tokens);
+            seg('contextPrefill', prefTok);
+            seg('contextOut', outTok);
+            const meter = el.querySelector('.context-meter');
+            if (meter) meter.className = 'context-meter' + (ratio >= 0.85 ? ' hot' : ratio >= 0.6 ? ' warn' : '');
             const text = document.getElementById('contextUsageText');
             if (text) {
                 text.textContent = limit > 0
-                    ? 'ctx ' + formatContextTokens(tokens) + ' / ' +
-                      formatContextTokens(limit) + ' (' + pct + '%)'
+                    ? 'ctx ' + formatContextTokens(tokens) + ' + ' + formatContextTokens(outTok) +
+                      ' out / ' + formatContextTokens(limit) + ' (' + pct + '%)'
                     : 'ctx ' + formatContextTokens(tokens);
             }
             el.title = limit > 0
-                ? 'Context: ' + tokens + ' / ' + limit + ' estimated tokens (' +
-                  pct + '%). Auto-compacts at 85%.'
+                ? 'Context: ' + tokens + ' in + ' + outTok + ' out / max ' + limit +
+                  ' estimated tokens (' + pct + '%). Auto-compacts at 85%.'
                 : 'Context: ' + tokens + ' estimated tokens.';
         }
 
