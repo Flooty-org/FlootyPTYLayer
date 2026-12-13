@@ -1,6 +1,6 @@
 name = "FlootyPTYLayer"
 uuid = "c5102509-7890-4b11-b871-c99182d1d95f"
-version = "0.1.0"
+version = "0.1.1"
 authors = ["Arhik <arhik23@gmail.com>"]
 
 [deps]
