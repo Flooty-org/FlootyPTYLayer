@@ -1903,6 +1903,31 @@
             flex: 0 0 44px;
             min-width: 0;
         }
+        /* Generic sibling sharing for ANY session type under ANY host: the
+           sibling's center panel sits beside the folded host pane while the
+           chat rail and workspace stay shared. */
+        .workspace.sibling-sharing #browserPanel:not([hidden]),
+        .workspace.sibling-sharing #pdfPanel:not([hidden]),
+        .workspace.sibling-sharing #worldPanel:not([hidden]) {
+            display: flex; flex: 1 1 auto; min-width: 0;
+        }
+        .workspace.sibling-sharing[data-sibling-kind="editor"] #terminal-container,
+        .workspace.sibling-sharing[data-sibling-kind="typst"] #terminal-container,
+        .workspace.sibling-sharing[data-sibling-kind="browser"] #terminal-container,
+        .workspace.sibling-sharing[data-sibling-kind="pdf"] #terminal-container,
+        .workspace.sibling-sharing[data-sibling-kind="filetree"] #terminal-container,
+        .workspace.sibling-sharing[data-sibling-kind="world"] #terminal-container {
+            display: block; flex: 0 0 clamp(240px, 30%, 420px); min-width: 220px;
+        }
+        .workspace.sibling-sharing.fold-host #terminal-container {
+            flex: 0 0 44px; min-width: 0;
+        }
+        .workspace.sibling-sharing.fold-host[data-host-kind="editor"] #typstPanel,
+        .workspace.sibling-sharing.fold-host[data-host-kind="browser"] #browserPanel,
+        .workspace.sibling-sharing.fold-host[data-host-kind="pdf"] #pdfPanel,
+        .workspace.sibling-sharing.fold-host[data-host-kind="world"] #worldPanel {
+            flex: 0 0 44px; min-width: 0; opacity: 0.35;
+        }
 
         .world-panel {
             display: none;
@@ -3448,7 +3473,7 @@
             ws.classList.toggle('chat-only', !hasTerminal && !hasChat && !hasBrowser);
             const filetreeActive = !!activeBrowserId && browserTabs[activeBrowserId]
                 && String(browserTabs[activeBrowserId].url || '').startsWith('filetree:');
-            ws.classList.toggle('filetree-focus', filetreeActive);
+            ws.classList.toggle('filetree-focus', filetreeActive && !ws.classList.contains('sibling-sharing'));
             const fileTreePanel = document.getElementById('fileTreePanel');
             if (fileTreePanel) fileTreePanel.classList.toggle('is-open', filetreeActive);
             if (filetreeActive) refreshFileTreePane();
@@ -4130,7 +4155,25 @@
         function activateEntry(e) {
             if (e.kind === 'browser') return activateBrowserTab(e.browser);
             if (e.kind === 'chat') return activateChatTab(e.chat);
-            if (e.kind === 'terminal') return switchToTerminal(e.xterm);
+            if (e.kind === 'terminal') {
+                const tinfo = terminals[e.xterm];
+                const parentTid = (tinfo && e.parent)
+                    ? Object.keys(terminals).find(tid => terminals[tid].juliaId === e.parent) : null;
+                if (parentTid && parentTid !== e.xterm && !tinfo.splitParent) {
+                    tinfo.splitParent = parentTid;
+                    splitPools[parentTid] = splitPools[parentTid] || [];
+                    if (!splitPools[parentTid].includes(e.xterm)) splitPools[parentTid].push(e.xterm);
+                }
+                if (tinfo && tinfo.splitParent) {
+                    switchToTerminal(tinfo.splitParent);
+                    activeSplitId = e.sid;
+                    if (typeof applySplitLayout === 'function') applySplitLayout();
+                    try { tinfo.term.focus(); } catch (_) {}
+                    renderTabRail();
+                    return undefined;
+                }
+                return switchToTerminal(e.xterm);
+            }
             if (e.kind === 'split') {
                 // Chat belongs to the arena PARENT (left). Selecting a sibling
                 // focuses it without moving that association.
@@ -5030,11 +5073,75 @@
         let activeChatId = null;
         let activeBrowserId = null;
         let activeFileTreeId = null;
-        // Terminal pane id hosting a shared sibling editor (compound session).
-        let sharedEditorTerminalId = null;
+        // Host session for a shared sibling (any session type can host).
+        let sharedSiblingHostId = null;
+        let sharedSiblingHostInfo = null;
+        let sharedSiblingHostPaneId = null;
+        function findSurfaceHost(info) {
+            const pid = String((info && (info.parent || info.parentSession)) || '');
+            if (!pid) return null;
+            if (pid === CHAT_SESSION_ID && chatTabs[pid])
+                return { sid: pid, paneId: null, kind: 'chat', info: chatTabs[pid] };
+            const tid = Object.keys(terminals).find(k =>
+                terminals[k].juliaId && String(terminals[k].juliaId) === pid);
+            if (tid) return { sid: pid, paneId: tid, kind: 'terminal', info: terminals[tid] };
+            if (browserTabs[pid]) {
+                const bi = browserTabs[pid];
+                return { sid: pid, paneId: pid, kind: String(bi.kind || 'browser'), info: bi };
+            }
+            if (chatTabs[pid]) return { sid: pid, paneId: null, kind: 'chat', info: chatTabs[pid] };
+            return null;
+        }
+        function siblingKindOf(info) {
+            const url = String((info && info.url) || '');
+            const k = String((info && info.kind) || '');
+            if (k === 'editor' || url.startsWith('editor:')) return 'editor';
+            if (k === 'typst' || url.startsWith('typst:')) return 'typst';
+            if (k === 'pdf' || url.includes('/viewer/')) return 'pdf';
+            if (k === 'filetree' || url.startsWith('filetree:')) return 'filetree';
+            if (k === 'chat') return 'chat';
+            if (k === 'terminal') return 'terminal';
+            if (k === 'world' || url.startsWith('world')) return 'world';
+            return k || 'browser';
+        }
+        function applySiblingSharing(host, info, fold) {
+            const ws = document.querySelector('.workspace');
+            if (!ws || !host) return;
+            sharedSiblingHostId = host.sid;
+            sharedSiblingHostInfo = host.info;
+            sharedSiblingHostPaneId = host.paneId || null;
+            ws.dataset.hostKind = host.kind === 'typst' ? 'editor' : host.kind;
+            ws.dataset.siblingKind = siblingKindOf(info);
+            ws.classList.remove('typst-focus', 'browser-focus', 'pdf-focus', 'filetree-focus', 'chat-focus');
+            ws.classList.add('sibling-sharing');
+            const sk = siblingKindOf(info);
+            if (sk === 'editor' || sk === 'typst') ws.classList.add('editor-sharing');
+            else ws.classList.remove('editor-sharing');
+            if (fold) ws.classList.add('fold-host', 'fold-parent');
+            else ws.classList.remove('fold-host');
+            if (host.kind === 'terminal' && host.paneId) {
+                activeTerminalId = host.paneId;
+                document.querySelectorAll('.terminal-panel').forEach(pp => pp.classList.remove('active'));
+                const el = document.getElementById(host.paneId);
+                el && el.classList.add('active');
+            }
+        }
+        function clearSiblingSharing() {
+            clearSiblingSharing(); // also clears shared sibling host state
+            sharedSiblingHostInfo = null;
+            sharedSiblingHostPaneId = null;
+            const ws = document.querySelector('.workspace');
+            if (ws) {
+                ws.classList.remove('sibling-sharing', 'editor-sharing', 'fold-host', 'fold-parent');
+                delete ws.dataset.hostKind;
+                delete ws.dataset.siblingKind;
+            }
+        }
         function activeChatInfo() {
-            if (sharedEditorTerminalId && terminals[sharedEditorTerminalId])
-                return terminals[sharedEditorTerminalId];
+            // Center-panel siblings share their HOST's chat; a chat sibling
+            // (activeChatId, no browser tab) keeps its own transcript.
+            if (sharedSiblingHostInfo && activeBrowserId)
+                return sharedSiblingHostInfo;
             if (activeBrowserId && browserTabs[activeBrowserId])
                 return browserTabs[activeBrowserId];
             if (activeChatId && chatTabs[activeChatId]) return chatTabs[activeChatId];
@@ -5166,15 +5273,27 @@
             if (!info) return;
             maybeHideWorldForSession(id);
             captureAssistDraft();
-            try { window.flootyWorkspaceSetOpen && window.flootyWorkspaceSetOpen(false, false, false); } catch (e) {}
+            const hostSurface = findSurfaceHost(info);
+            const sharedSibling = !!hostSurface;
+            if (!sharedSibling) {
+                try { window.flootyWorkspaceSetOpen && window.flootyWorkspaceSetOpen(false, false, false); } catch (e) {}
+            }
             activeChatId = id;
             activeBrowserId = null;
-            activeTerminalId = null;
+            activeTerminalId = (sharedSibling && hostSurface.kind === 'terminal') ? hostSurface.paneId : null;
             activeSplitId = null;
             const ws = document.querySelector('.workspace');
             ws && ws.classList.remove('browser-focus');
-            deactivatePdfPane();
-            ws && ws.classList.add('chat-focus');
+            if (!(sharedSibling && (hostSurface.kind === 'editor' || hostSurface.kind === 'typst' ||
+                                    hostSurface.kind === 'browser' || hostSurface.kind === 'pdf' ||
+                                    hostSurface.kind === 'world'))) {
+                deactivatePdfPane();
+            }
+            if (sharedSibling) {
+                applySiblingSharing(hostSurface, info, false);
+            } else {
+                ws && ws.classList.add('chat-focus');
+            }
             document.querySelectorAll('.terminal-tab').forEach(t => t.classList.remove('active'));
             const tab = document.getElementById('chat-tab-' + id);
             if (tab) tab.classList.add('active');
@@ -5236,30 +5355,21 @@
             // of that terminal compound: keep the terminal, chat rail and
             // workspace shared, and place the editor beside the terminal
             // instead of replacing it (typst-focus hides the terminal).
-            const parentTerminalId = Object.keys(terminals).find(tid =>
-                terminals[tid].juliaId && String(terminals[tid].juliaId) === String(info.parent || '')) || null;
-            const sharedEditor = !!parentTerminalId && !info.typstPdfId &&
-                (info.kind === 'editor' || String(info.url || '').startsWith('editor:'));
-            const chatInfo = sharedEditor ? (terminals[parentTerminalId] || info) : info;
+            const hostSurface = findSurfaceHost(info);
+            const sharedSibling = !!hostSurface &&
+                (siblingKindOf(info) === 'editor' || siblingKindOf(info) === 'typst');
+            const chatInfo = sharedSibling ? (hostSurface.info || info) : info;
             activeBrowserId = id;
             activeChatId = null;
-            activeTerminalId = sharedEditor ? parentTerminalId : null;
+            activeTerminalId = (sharedSibling && hostSurface.kind === 'terminal') ? hostSurface.paneId : null;
             activeSplitId = null;
             const ws = document.querySelector('.workspace');
             ws && ws.classList.remove('chat-focus', 'browser-focus', 'pdf-focus');
             ws && ws.classList.add('typst-focus');
             if (window.pdfLayer && typeof window.pdfLayer.unmount === 'function') window.pdfLayer.unmount();
             deactivatePdfPane();
-            if (sharedEditor) {
-                sharedEditorTerminalId = parentTerminalId;
-                activeTerminalId = parentTerminalId;
-                ws && ws.classList.remove('typst-focus');
-                ws && ws.classList.add('editor-sharing', 'fold-parent');
-                const panelEl = document.getElementById(parentTerminalId);
-                if (panelEl) {
-                    document.querySelectorAll('.terminal-panel').forEach(p => p.classList.remove('active'));
-                    panelEl.classList.add('active');
-                }
+            if (sharedSibling) {
+                applySiblingSharing(hostSurface, info, hostSurface.kind === 'terminal');
             } else {
                 ws && ws.classList.add('typst-focus');
             }
@@ -5289,10 +5399,10 @@
         function deactivateTypstPane() {
             window.currentTypstTabId = null;
             window.currentEditorSessionId = null;
-            sharedEditorTerminalId = null;
+            sharedSiblingHostId = null;
             unmountTypstPane();
             const ws = document.querySelector('.workspace');
-            if (ws) ws.classList.remove('typst-focus', 'editor-sharing');
+            if (ws) ws.classList.remove('typst-focus');
             const typstPanel = document.getElementById('typstPanel');
             if (typstPanel) typstPanel.classList.remove('editor-only');
         }
@@ -5315,19 +5425,25 @@
                 }
             } catch (e) {}
             captureAssistDraft();
-            deactivatePdfPane();
-            deactivateTypstPane();
+            const hostSurface = findSurfaceHost(info);
+            const sharedSibling = !!hostSurface;
+            const chatInfo = sharedSibling ? (hostSurface.info || info) : info;
+            if (!(sharedSibling && (hostSurface.kind === 'editor' || hostSurface.kind === 'typst'))) {
+                deactivatePdfPane();
+                deactivateTypstPane();
+            }
             const ws = document.querySelector('.workspace');
             ws && ws.classList.remove('chat-focus', 'browser-focus', 'pdf-focus', 'typst-focus', 'filetree-focus');
             activeBrowserId = id;
             activeChatId = null;
-            activeTerminalId = null;
+            activeTerminalId = (sharedSibling && hostSurface.kind === 'terminal') ? hostSurface.paneId : null;
             activeSplitId = null;
             activeFileTreeId = id;
-            renderChatStreamTabs(info);
+            if (sharedSibling) applySiblingSharing(hostSurface, info, hostSurface.kind === 'terminal');
+            renderChatStreamTabs(chatInfo);
             chatRenderedFor = null;
             renderActiveAgentChat();
-            restoreAssistDraft(info);
+            restoreAssistDraft(chatInfo);
             updateLayoutMode();
             renderContextUsage();
             renderActiveProgress();
@@ -5373,14 +5489,24 @@
                 activateTypstPane(id);
                 return;
             }
+            const hostSurface = findSurfaceHost(info);
+            const sharedSibling = !!hostSurface;
+            const keepHostTypst = sharedSibling && (hostSurface.kind === 'editor' || hostSurface.kind === 'typst');
             deactivateFileTreePane();
-            deactivateTypstPane();
-            ws && ws.classList.remove('chat-focus');
-            ws && ws.classList.remove('browser-focus');
-            ws && ws.classList.remove('pdf-focus');
+            if (!keepHostTypst) deactivateTypstPane();
+            if (!(sharedSibling && hostSurface.kind === 'pdf')) {
+                ws && ws.classList.remove('chat-focus');
+                ws && ws.classList.remove('browser-focus');
+                ws && ws.classList.remove('pdf-focus');
+            }
             if (window.pdfLayer && typeof window.pdfLayer.unmount === 'function') window.pdfLayer.unmount();
             const isPdf = String(info.url || '').includes('/viewer/');
-            ws && ws.classList.add(isPdf ? 'pdf-focus' : 'browser-focus');
+            if (sharedSibling) {
+                activeTerminalId = hostSurface.kind === 'terminal' ? hostSurface.paneId : activeTerminalId;
+                applySiblingSharing(hostSurface, info, hostSurface.kind === 'terminal');
+            } else {
+                ws && ws.classList.add(isPdf ? 'pdf-focus' : 'browser-focus');
+            }
             const pdfPanel = document.getElementById('pdfPanel');
             const browserPanel = document.getElementById('browserPanel');
             if (isPdf) {
@@ -5397,10 +5523,11 @@
                 const input = document.getElementById('browserUrl');
                 if (input) input.value = info.url || '';
             }
-            renderChatStreamTabs(info);
+            const chatInfo = sharedSibling ? (hostSurface.info || info) : info;
+            renderChatStreamTabs(chatInfo);
             chatRenderedFor = null;
             renderActiveAgentChat();
-            restoreAssistDraft(info);
+            restoreAssistDraft(chatInfo);
             updateLayoutMode();
             renderContextUsage();
             renderActiveProgress();
@@ -6506,6 +6633,7 @@
         // session. The backend flips THAT session's agent — not whichever
         // session happens to be the active one.
         function focusedSessionId() {
+            if (sharedSiblingHostId && activeBrowserId) return String(sharedSiblingHostId || '');
             const info = terminals[activeTerminalId];
             return (info && info.juliaId) ? info.juliaId : '';
         }
@@ -6638,7 +6766,7 @@
       terminal_session_id: focusedSessionId(),
       // A sibling editor shares its terminal's chat: route the prompt to the
       // terminal driver, not the editor's own hook.
-      session_id: sharedEditorTerminalId ? null :
+      session_id: (sharedSiblingHostId && activeBrowserId) ? null :
           (activeBrowserId || activeChatId ||
           ((!activeTerminalId || !terminals[activeTerminalId]) ? CHAT_SESSION_ID : null)),
       pdf_selection: liveSelectionText()
@@ -8223,7 +8351,7 @@
                 if (root.dataset.layout !== kind) {
                     root.dataset.layout = kind;
                     if (kind === 'editor') root.classList.add('fold-parent');
-                    else if (!root.classList.contains('editor-sharing')) root.classList.remove('fold-parent');
+                    else if (!root.classList.contains('editor-sharing') && !root.classList.contains('sibling-sharing')) root.classList.remove('fold-parent');
                 }
                 let toggle = document.getElementById('foldParentToggle');
                 if (!toggle) {
@@ -8242,7 +8370,7 @@
                         host.appendChild(toggle);
                     }
                 }
-                if (toggle) toggle.hidden = !(kind === 'editor' || root.classList.contains('editor-sharing') || root.classList.contains('fold-parent'));
+                if (toggle) toggle.hidden = !(kind === 'editor' || root.classList.contains('editor-sharing') || root.classList.contains('sibling-sharing') || root.classList.contains('fold-parent'));
             }
             const applyLayout = state => {
                 if (!state || !state.success) return;
