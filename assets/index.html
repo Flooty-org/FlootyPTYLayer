@@ -1893,8 +1893,8 @@
            left, editor takes the inner space, chat + workspace are shared. */
         .workspace.editor-sharing #terminal-container {
             display: block;
-            flex: 0 0 clamp(280px, 36%, 560px);
-            min-width: 240px;
+            flex: 0 0 clamp(240px, 30%, 420px);
+            min-width: 220px;
         }
         .workspace.editor-sharing #typstPanel { display: flex; flex: 1 1 auto; min-width: 0; }
         .workspace.editor-sharing #pdfPanel,
@@ -5254,7 +5254,7 @@
                 sharedEditorTerminalId = parentTerminalId;
                 activeTerminalId = parentTerminalId;
                 ws && ws.classList.remove('typst-focus');
-                ws && ws.classList.add('editor-sharing');
+                ws && ws.classList.add('editor-sharing', 'fold-parent');
                 const panelEl = document.getElementById(parentTerminalId);
                 if (panelEl) {
                     document.querySelectorAll('.terminal-panel').forEach(p => p.classList.remove('active'));
@@ -8223,7 +8223,7 @@
                 if (root.dataset.layout !== kind) {
                     root.dataset.layout = kind;
                     if (kind === 'editor') root.classList.add('fold-parent');
-                    else root.classList.remove('fold-parent');
+                    else if (!root.classList.contains('editor-sharing')) root.classList.remove('fold-parent');
                 }
                 let toggle = document.getElementById('foldParentToggle');
                 if (!toggle) {
