@@ -3908,9 +3908,8 @@ function registerTerminalBindings!(wv)
             name = jsonStr(payload, :model)
             tid = jsonStr(payload, :terminal_id)
             selector = AGENT_MONITOR_SELECTOR[]
-            if isempty(name)
-                errorJson("missing model")
-            elseif selector === nothing
+            # Empty name is an EXPLICIT off for the monitor role.
+            if selector === nothing
                 errorJson("no agent monitor controller installed")
             else
                 state = Base.invokelatest(selector, String(name), String(tid))
@@ -4010,9 +4009,8 @@ function registerTerminalBindings!(wv)
             name = jsonStr(payload, :model)
             tid = jsonStr(payload, :terminal_id)
             selector = AGENT_MODEL_SELECTOR[]
-            if isempty(name)
-                errorJson("missing model")
-            elseif selector === nothing
+            # Empty name is an EXPLICIT "no model" (off), not a missing arg.
+            if selector === nothing
                 errorJson("no agent model controller installed")
             else
                 state = Base.invokelatest(selector, String(name), String(tid))
