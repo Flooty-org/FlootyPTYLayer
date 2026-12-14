@@ -1785,6 +1785,27 @@
             background: rgba(177, 140, 255, 0.75);
             width: 2px;
         }
+        /* Drag handle on the host|sibling border (sibling sharing only). */
+        .sibling-resizer {
+            flex: none;
+            width: 7px;
+            cursor: col-resize;
+            background: transparent;
+            position: relative;
+            z-index: 40;
+        }
+        .sibling-resizer::after {
+            content: '';
+            position: absolute;
+            top: 0; bottom: 0; left: 3px;
+            width: 1px;
+            background: rgba(255, 255, 255, 0.14);
+        }
+        .sibling-resizer:hover::after, .sibling-resizer.dragging::after {
+            background: rgba(177, 140, 255, 0.85);
+            width: 2px;
+        }
+        .workspace.sibling-sharing #chatResizer { display: block; }
         /* Draggable divider between editor|PDF and chat|workspace. The grip
            IS the margin line — single hairline, no duplicated panel border. */
         #typstResizer, #wsResizer {
@@ -5096,6 +5117,9 @@
         let sharedSiblingHostId = null;
         let sharedSiblingHostInfo = null;
         let sharedSiblingHostPaneId = null;
+        let siblingHostEl = null;
+        let siblingHostPrevFlex = '';
+        let siblingHostPrevMinW = '';
         function findSurfaceHost(info) {
             const pid = String((info && (info.parent || info.parentSession)) || '');
             if (!pid) return null;
@@ -5144,9 +5168,13 @@
                 const el = document.getElementById(host.paneId);
                 el && el.classList.add('active');
             }
+            installSiblingResizer(hostPanelElement(host));
         }
         function clearSiblingSharing() {
-            clearSiblingSharing(); // also clears shared sibling host state
+            const grip = document.getElementById('siblingResizer');
+            grip && grip.remove();
+            restoreSiblingHostFlex();
+            sharedSiblingHostId = null;
             sharedSiblingHostInfo = null;
             sharedSiblingHostPaneId = null;
             const ws = document.querySelector('.workspace');
@@ -5166,6 +5194,67 @@
             if (activeChatId && chatTabs[activeChatId]) return chatTabs[activeChatId];
             return terminals[activeTerminalId] || CHAT_ONLY;
         }
+        // The host's center pane element (the one the sibling handle resizes).
+        function hostPanelElement(host) {
+            if (!host) return null;
+            switch (host.kind) {
+                case 'terminal': return document.getElementById('terminal-container');
+                case 'editor': case 'typst': return document.getElementById('typstPanel');
+                case 'browser': return document.getElementById('browserPanel');
+                case 'pdf': return document.getElementById('pdfPanel');
+                case 'world': return document.getElementById('worldPanel');
+                default: return null; // chat host: chatResizer already handles its border
+            }
+        }
+        function restoreSiblingHostFlex() {
+            if (siblingHostEl) {
+                siblingHostEl.style.flex = siblingHostPrevFlex;
+                siblingHostEl.style.minWidth = siblingHostPrevMinW;
+                siblingHostEl = null;
+                siblingHostPrevFlex = '';
+                siblingHostPrevMinW = '';
+            }
+        }
+        // Place (once) the drag handle immediately right of the host pane;
+        // dragging it resizes the HOST (folded rail <-> sharing width) while
+        // the sibling panel keeps the remaining inner space.
+        function installSiblingResizer(hostEl) {
+            if (!hostEl || !hostEl.parentNode) return;
+            let grip = document.getElementById('siblingResizer');
+            if (grip && grip.previousElementSibling === hostEl) return;
+            if (grip) grip.remove();
+            restoreSiblingHostFlex();
+            siblingHostEl = hostEl;
+            siblingHostPrevFlex = hostEl.style.flex;
+            siblingHostPrevMinW = hostEl.style.minWidth;
+            grip = document.createElement('div');
+            grip.id = 'siblingResizer';
+            grip.className = 'sibling-resizer';
+            grip.title = 'Drag to resize panes';
+            hostEl.after(grip);
+            let dragging = false, startX = 0, startW = 0;
+            grip.addEventListener('pointerdown', e => {
+                dragging = true; startX = e.clientX;
+                startW = hostEl.getBoundingClientRect().width;
+                grip.classList.add('dragging');
+                try { grip.setPointerCapture(e.pointerId); } catch (_) {}
+                e.preventDefault();
+            });
+            grip.addEventListener('pointermove', e => {
+                if (!dragging) return;
+                const wsEl = document.querySelector('.workspace');
+                const bodyW = wsEl ? wsEl.getBoundingClientRect().width : window.innerWidth;
+                const w = Math.max(44, Math.min(Math.round(bodyW * 0.65), Math.round(startW + (e.clientX - startX))));
+                hostEl.style.flex = '0 0 ' + w + 'px';
+                hostEl.style.minWidth = '0';
+                wsEl && wsEl.classList.toggle('fold-parent', w <= 48);
+                wsEl && wsEl.classList.toggle('fold-host', w <= 48);
+            });
+            const end = () => { dragging = false; grip.classList.remove('dragging'); };
+            grip.addEventListener('pointerup', end);
+            grip.addEventListener('pointercancel', end);
+        }
+
         // With no terminal, CHAT_ONLY *is* the visible chat surface: events for it
         // must repaint the rail (a terminal-tab comparison alone left it stale —
         // the app showed no driver replies). A chat tab is active on its own.
