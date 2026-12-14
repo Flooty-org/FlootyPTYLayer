@@ -1889,6 +1889,20 @@
         .workspace.typst-focus #typstPanel { display: flex; }
         .workspace.typst-focus #pdfPanel,
         .workspace.typst-focus #browserPanel { display: none; }
+        /* Sibling editor inside a terminal compound: terminal stays on the
+           left, editor takes the inner space, chat + workspace are shared. */
+        .workspace.editor-sharing #terminal-container {
+            display: block;
+            flex: 0 0 clamp(280px, 36%, 560px);
+            min-width: 240px;
+        }
+        .workspace.editor-sharing #typstPanel { display: flex; flex: 1 1 auto; min-width: 0; }
+        .workspace.editor-sharing #pdfPanel,
+        .workspace.editor-sharing #browserPanel { display: none; }
+        .workspace.editor-sharing.fold-parent #terminal-container {
+            flex: 0 0 44px;
+            min-width: 0;
+        }
 
         .world-panel {
             display: none;
@@ -5016,7 +5030,11 @@
         let activeChatId = null;
         let activeBrowserId = null;
         let activeFileTreeId = null;
+        // Terminal pane id hosting a shared sibling editor (compound session).
+        let sharedEditorTerminalId = null;
         function activeChatInfo() {
+            if (sharedEditorTerminalId && terminals[sharedEditorTerminalId])
+                return terminals[sharedEditorTerminalId];
             if (activeBrowserId && browserTabs[activeBrowserId])
                 return browserTabs[activeBrowserId];
             if (activeChatId && chatTabs[activeChatId]) return chatTabs[activeChatId];
@@ -5214,16 +5232,37 @@
                 }
             } catch (e) {}
             captureAssistDraft();
+            // A generic editor spawned UNDER a terminal session is an interface
+            // of that terminal compound: keep the terminal, chat rail and
+            // workspace shared, and place the editor beside the terminal
+            // instead of replacing it (typst-focus hides the terminal).
+            const parentTerminalId = Object.keys(terminals).find(tid =>
+                terminals[tid].juliaId && String(terminals[tid].juliaId) === String(info.parent || '')) || null;
+            const sharedEditor = !!parentTerminalId && !info.typstPdfId &&
+                (info.kind === 'editor' || String(info.url || '').startsWith('editor:'));
+            const chatInfo = sharedEditor ? (terminals[parentTerminalId] || info) : info;
             activeBrowserId = id;
             activeChatId = null;
-            activeTerminalId = null;
+            activeTerminalId = sharedEditor ? parentTerminalId : null;
             activeSplitId = null;
             const ws = document.querySelector('.workspace');
             ws && ws.classList.remove('chat-focus', 'browser-focus', 'pdf-focus');
             ws && ws.classList.add('typst-focus');
             if (window.pdfLayer && typeof window.pdfLayer.unmount === 'function') window.pdfLayer.unmount();
             deactivatePdfPane();
-            ws && ws.classList.add('typst-focus');
+            if (sharedEditor) {
+                sharedEditorTerminalId = parentTerminalId;
+                activeTerminalId = parentTerminalId;
+                ws && ws.classList.remove('typst-focus');
+                ws && ws.classList.add('editor-sharing');
+                const panelEl = document.getElementById(parentTerminalId);
+                if (panelEl) {
+                    document.querySelectorAll('.terminal-panel').forEach(p => p.classList.remove('active'));
+                    panelEl.classList.add('active');
+                }
+            } else {
+                ws && ws.classList.add('typst-focus');
+            }
             const pdfPanel = document.getElementById('pdfPanel');
             const browserPanel = document.getElementById('browserPanel');
             if (pdfPanel) pdfPanel.hidden = true;
@@ -5236,10 +5275,10 @@
             window.currentTypstTabId = id;
             if (window.editorLayer && typeof window.editorLayer.mount === 'function') window.editorLayer.mount(info.typstEditorId);
             if (hasPdf && window.typstPdfLayer && typeof window.typstPdfLayer.mount === 'function') window.typstPdfLayer.mount(info.typstPdfId);
-            renderChatStreamTabs(info);
+            renderChatStreamTabs(chatInfo);
             chatRenderedFor = null;
             renderActiveAgentChat();
-            restoreAssistDraft(info);
+            restoreAssistDraft(chatInfo);
             updateLayoutMode();
             renderContextUsage();
             renderActiveProgress();
@@ -5250,9 +5289,10 @@
         function deactivateTypstPane() {
             window.currentTypstTabId = null;
             window.currentEditorSessionId = null;
+            sharedEditorTerminalId = null;
             unmountTypstPane();
             const ws = document.querySelector('.workspace');
-            if (ws) ws.classList.remove('typst-focus');
+            if (ws) ws.classList.remove('typst-focus', 'editor-sharing');
             const typstPanel = document.getElementById('typstPanel');
             if (typstPanel) typstPanel.classList.remove('editor-only');
         }
@@ -6596,8 +6636,11 @@
       // The focused pane's SESSION: the instruction goes to that session's
       // agent, not to whichever session is globally active.
       terminal_session_id: focusedSessionId(),
-      session_id: activeBrowserId || activeChatId ||
-          ((!activeTerminalId || !terminals[activeTerminalId]) ? CHAT_SESSION_ID : null),
+      // A sibling editor shares its terminal's chat: route the prompt to the
+      // terminal driver, not the editor's own hook.
+      session_id: sharedEditorTerminalId ? null :
+          (activeBrowserId || activeChatId ||
+          ((!activeTerminalId || !terminals[activeTerminalId]) ? CHAT_SESSION_ID : null)),
       pdf_selection: liveSelectionText()
   }))
     .then(r => { if (!(r && r.success)) { try { window.flootyDebug && window.flootyDebug(
@@ -8199,7 +8242,7 @@
                         host.appendChild(toggle);
                     }
                 }
-                if (toggle) toggle.hidden = kind !== 'editor' && !root.classList.contains('fold-parent');
+                if (toggle) toggle.hidden = !(kind === 'editor' || root.classList.contains('editor-sharing') || root.classList.contains('fold-parent'));
             }
             const applyLayout = state => {
                 if (!state || !state.success) return;
