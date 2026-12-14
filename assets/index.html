@@ -4371,6 +4371,25 @@
 
         function switchToTerminal(terminalId) {
             if (!terminals[terminalId]) return;
+            // A terminal spawned as a sibling under another terminal shares
+            // the arena: parent stays in the left seat, this one splits right.
+            const _tinfo = terminals[terminalId];
+            if (_tinfo && !_tinfo.splitParent && _tinfo.parentSession) {
+                const _parentTid = Object.keys(terminals).find(tid =>
+                    tid !== terminalId && terminals[tid].juliaId === _tinfo.parentSession);
+                if (_parentTid) {
+                    _tinfo.splitParent = _parentTid;
+                    splitPools[_parentTid] = splitPools[_parentTid] || [];
+                    if (!splitPools[_parentTid].includes(terminalId))
+                        splitPools[_parentTid].push(terminalId);
+                    switchToTerminal(_parentTid);
+                    activeSplitId = _tinfo.juliaId || activeSplitId;
+                    if (typeof applySplitLayout === 'function') applySplitLayout();
+                    try { _tinfo.term.focus(); } catch (_) {}
+                    renderTabRail();
+                    return;
+                }
+            }
             maybeHideWorldForSession('');
             captureAssistDraft();
             // Open the workspace panel without making tab activation wait for
