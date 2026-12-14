@@ -1022,10 +1022,56 @@ const SETTINGS_FILE = Ref{AbstractString}(joinpath(homedir(), ".flooty", "settin
 const WEBVIEW_HOOKS = Ref{Vector{Function}}(Function[])
 const DEFAULT_SETTINGS = Dict("blur" => 12, "gain" => 1.0, "scrim" => 0.55,
                               "saturation" => 1.1, "wallOpacity" => 1.0,
-                              "uiOpacity" => 1.0, "grain" => 0.05)
+                              "uiOpacity" => 1.0, "grain" => 0.05,
+                              "defaultSessionType" => "chat")
 # In-memory settings cache so flootySettingsLoad never hits disk on the UI thread.
 const SETTINGS_CACHE = Ref{Union{Nothing,Dict{String,Any}}}(nothing)
 const SETTINGS_CACHE_LOCK = ReentrantLock()
+
+"Session type used for a new ROOT session (chat / terminal / editor / ...)."
+function defaultSessionType()::String
+    settings = lock(SETTINGS_CACHE_LOCK) do
+        if SETTINGS_CACHE[] === nothing
+            loaded = copy(DEFAULT_SETTINGS)
+            f = SETTINGS_FILE[]
+            if isfile(f)
+                try
+                    stored = JSON.parse(read(f, String))
+                    if stored isa AbstractDict
+                        for key in keys(DEFAULT_SETTINGS)
+                            haskey(stored, key) && (loaded[key] = stored[key])
+                        end
+                    end
+                catch err
+                    @debug "settings read failed; using defaults" exception = err
+                end
+            end
+            SETTINGS_CACHE[] = loaded
+        end
+        copy(SETTINGS_CACHE[])
+    end
+    v = get(settings, "defaultSessionType", "chat")
+    return v isa AbstractString ? String(v) : "chat"
+end
+
+"Persist the root/MAIN session type choice."
+function setDefaultSessionType!(kind::AbstractString)
+    k = lowercase(strip(String(kind)))
+    isempty(k) && (k = "chat")
+    settings = lock(SETTINGS_CACHE_LOCK) do
+        s = SETTINGS_CACHE[] === nothing ? copy(DEFAULT_SETTINGS) : copy(SETTINGS_CACHE[])
+        s["defaultSessionType"] = k
+        SETTINGS_CACHE[] = s
+        copy(s)
+    end
+    Threads.@spawn try
+        mkpath(dirname(SETTINGS_FILE[]))
+        write(SETTINGS_FILE[], JSON.json(settings))
+    catch err
+        @debug "settings write failed" exception = err
+    end
+    return k
+end
 # Separate controller for the AMBIENT MONITOR's model: the monitor is a different
 # workload (short, frequent, cheap) and deserves its own choice.
 const AGENT_MONITOR_SELECTOR = Ref{Union{Nothing,Function}}(nothing)
@@ -3972,6 +4018,17 @@ function registerTerminalBindings!(wv)
             errorJson("could not read settings")
         end
         resp
+    end
+
+    Webviews.bind(wv, "flootyDefaultSessionType") do args
+        JSON.json(Dict("success" => true, "kind" => defaultSessionType()))
+    end
+
+    Webviews.bind(wv, "flootySetDefaultSessionType") do args
+        payload = jsonArgs(args)
+        want = get(payload, :kind, get(payload, "kind", get(payload, :session_type, "")))
+        want isa AbstractString || (want = "")
+        JSON.json(Dict("success" => true, "kind" => setDefaultSessionType!(String(want))))
     end
 
     Webviews.bind(wv, "flootySettingsSave") do args

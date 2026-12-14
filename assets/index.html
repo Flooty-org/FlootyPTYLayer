@@ -378,6 +378,15 @@
         }
         .settings-value { color: rgba(255, 255, 255, 0.55); font-family: Menlo, Consolas, monospace; }
         .settings-row input[type="range"] { width: 100%; accent-color: #b18cff; }
+        .settings-select {
+            width: 100%;
+            padding: 6px 8px;
+            border-radius: 6px;
+            border: 1px solid rgba(255,255,255,0.14);
+            background: rgba(20,22,30,0.9);
+            color: #e9eefa;
+            font-size: 12px;
+        }
         .settings-actions { display: flex; gap: 8px; margin-top: 4px; }
         .settings-actions button {
             flex: 1;
@@ -714,6 +723,25 @@
             position: relative;   /* anchor in-pane overlays to THIS pane */
         }
         .terminal-panel.active { display: block; }
+        /* Folded parent interface: a compound/child session (editor) takes
+           the inner space; the parent terminal collapses to a thin rail. */
+        .workspace.fold-parent #terminal-container { flex: 0 0 44px; }
+        .workspace.fold-parent #terminal-container .terminal-panel { opacity: 0.18; }
+        .fold-parent-toggle {
+            position: absolute;
+            top: 8px;
+            left: 8px;
+            z-index: 30;
+            width: 24px;
+            height: 24px;
+            border-radius: 6px;
+            border: 1px solid rgba(255,255,255,0.14);
+            background: rgba(20,22,30,0.8);
+            color: rgba(233,240,255,0.8);
+            font-size: 13px;
+            cursor: pointer;
+        }
+        .fold-parent-toggle[hidden] { display: none; }
         /* Terminal monitor notes: top-right, whisper-transparent, non-blocking.
            They must not obscure the terminal — no heavy backdrop or shadow. */
         .term-monitor-host {
@@ -2649,6 +2677,17 @@
     <div id="settingsPanel" class="settings-panel" hidden>
         <div class="settings-card" role="dialog" aria-label="Settings">
             <div class="settings-panel-title">Settings</div>
+            <div class="settings-row">
+                <label for="setDefaultSessionType">Default / main session type</label>
+                <select id="setDefaultSessionType" class="settings-select">
+                    <option value="chat">Chat (root conversation)</option>
+                    <option value="terminal">Terminal (compound: terminal + chat + workspace)</option>
+                    <option value="editor">Editor</option>
+                    <option value="browser">Browser</option>
+                    <option value="typst">Typst</option>
+                    <option value="filetree">File tree</option>
+                </select>
+            </div>
             <div class="settings-row">
                 <label for="setBlur">Background blur <span class="settings-value" id="setBlurVal">12px</span></label>
                 <input type="range" id="setBlur" min="0" max="30" step="1" value="12">
@@ -8131,8 +8170,44 @@
                 setOpen(open, persist, refreshOnOpen);
             window.flootyWorkspaceIsCollapsed = () => workspaceUserCollapsed;
             if (workspaceUserCollapsed) setOpen(false, false);
+            // Apply the active session's declared layout. A compound/child
+            // session (e.g. editor) folds its parent's terminal to a strip;
+            // the user can unfold it at any time via the small rail button.
+            function applySessionLayout(state) {
+                const root = document.querySelector('.workspace');
+                if (!root) return;
+                const kind = String(state.layout || state.kind || 'terminal');
+                if (root.dataset.layout !== kind) {
+                    root.dataset.layout = kind;
+                    if (kind === 'editor') root.classList.add('fold-parent');
+                    else root.classList.remove('fold-parent');
+                }
+                let toggle = document.getElementById('foldParentToggle');
+                if (!toggle) {
+                    const host = document.getElementById('terminal-container');
+                    if (host) {
+                        toggle = document.createElement('button');
+                        toggle.id = 'foldParentToggle';
+                        toggle.className = 'fold-parent-toggle';
+                        toggle.type = 'button';
+                        toggle.title = 'Fold / unfold the parent terminal interface';
+                        toggle.textContent = '⇤';
+                        toggle.addEventListener('click', event => {
+                            event.stopPropagation();
+                            root.classList.toggle('fold-parent');
+                        });
+                        host.appendChild(toggle);
+                    }
+                }
+                if (toggle) toggle.hidden = kind !== 'editor' && !root.classList.contains('fold-parent');
+            }
             const applyLayout = state => {
-                if (!state || !state.success || layoutInitialized) return;
+                if (!state || !state.success) return;
+                // Per-session layout is authoritative for which panes are
+                // visible; a deeper/compound child can fold its parent's
+                // terminal interface to make inner space for itself.
+                applySessionLayout(state);
+                if (layoutInitialized) return;
                 layoutInitialized = true;
                 const panelVisible = state.workspace_visible !== false && !workspaceUserCollapsed;
                 setOpen(panelVisible, false);
@@ -9369,7 +9444,7 @@
 
         // ---- UI settings (wallpaper / grain), persisted via Julia bindings --
         // File-backed under ~/.flooty/settings.json (flootySettingsLoad/Save).
-        const SETTINGS_DEFAULTS = { blur: 12, gain: 1, scrim: 0.55, saturation: 1.1, wallOpacity: 1, uiOpacity: 1, grain: 0.05 };
+        const SETTINGS_DEFAULTS = { blur: 12, gain: 1, scrim: 0.55, saturation: 1.1, wallOpacity: 1, uiOpacity: 1, grain: 0.05, defaultSessionType: 'chat' };
         const SETTINGS_FIELDS = [
             ['setBlur', 'blur', 0],
             ['setGain', 'gain', 2],
@@ -9391,6 +9466,7 @@
             root.style.setProperty('--ui-opacity', String(s.uiOpacity));
             const grain = document.getElementById('grain');
             if (grain) grain.style.opacity = String(s.grain);
+            root.dataset.defaultSession = String(s.defaultSessionType || 'chat');
         }
 
         function settingsLabel(key, v, digits) {
@@ -9404,6 +9480,8 @@
                 if (input) input.value = currentSettings[key];
                 if (label) label.textContent = settingsLabel(key, currentSettings[key], digits);
             }
+            const typeSelect = document.getElementById('setDefaultSessionType');
+            if (typeSelect) typeSelect.value = currentSettings.defaultSessionType || 'chat';
         }
 
         function saveUiSettings() {
@@ -9455,6 +9533,14 @@
                 });
                 input.addEventListener('change', saveUiSettings);
             }
+            const typeSelect = document.getElementById('setDefaultSessionType');
+            if (typeSelect) typeSelect.addEventListener('change', function () {
+                currentSettings.defaultSessionType = typeSelect.value;
+                applySettings(currentSettings);
+                saveUiSettings();
+                callJulia('flootySetDefaultSessionType',
+                    JSON.stringify({ kind: typeSelect.value })).catch(function () {});
+            });
             document.getElementById('settingsReset').addEventListener('click', function () {
                 currentSettings = Object.assign({}, SETTINGS_DEFAULTS);
                 applySettings(currentSettings);
