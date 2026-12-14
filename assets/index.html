@@ -5118,7 +5118,7 @@
             if (sk === 'editor' || sk === 'typst') ws.classList.add('editor-sharing');
             else ws.classList.remove('editor-sharing');
             if (fold) ws.classList.add('fold-host', 'fold-parent');
-            else ws.classList.remove('fold-host');
+            else ws.classList.remove('fold-host', 'fold-parent');
             if (host.kind === 'terminal' && host.paneId) {
                 activeTerminalId = host.paneId;
                 document.querySelectorAll('.terminal-panel').forEach(pp => pp.classList.remove('active'));
