@@ -714,37 +714,36 @@
             position: relative;   /* anchor in-pane overlays to THIS pane */
         }
         .terminal-panel.active { display: block; }
-        /* Terminal monitor notes: glassy, left side, auto-dismiss. */
+        /* Terminal monitor notes: top-right, whisper-transparent, non-blocking.
+           They must not obscure the terminal — no heavy backdrop or shadow. */
         .term-monitor-host {
             position: absolute;
-            left: 12px;
-            top: 12px;
+            right: 14px;
+            top: 14px;
             z-index: 15;
             display: flex;
             flex-direction: column;
-            gap: 6px;
-            max-width: min(420px, 62%);
+            align-items: flex-end;
+            gap: 5px;
+            max-width: min(360px, 52%);
             pointer-events: none;
         }
         .term-monitor-msg {
             pointer-events: none;
-            padding: 8px 11px;
-            border-radius: 10px;
-            border: 1px solid rgba(255, 255, 255, 0.14);
-            background: rgba(20, 22, 30, calc(0.78 * var(--ui-opacity, 1)));
-            backdrop-filter: blur(18px) saturate(150%);
-            -webkit-backdrop-filter: blur(18px) saturate(150%);
-            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255,255,255,0.06);
-            color: rgba(233, 240, 255, 0.92);
-            font: 11px/1.45 Menlo, Consolas, monospace;
+            padding: 5px 9px;
+            border-radius: 8px;
+            border: 1px solid rgba(255, 255, 255, 0.06);
+            background: rgba(18, 20, 28, calc(0.20 * var(--ui-opacity, 1)));
+            color: rgba(226, 236, 255, 0.72);
+            font: 10px/1.4 Menlo, Consolas, monospace;
             white-space: pre-wrap;
             word-break: break-word;
             opacity: 0;
-            transform: translateX(-10px);
+            transform: translateX(8px);
             transition: opacity 0.22s ease, transform 0.22s ease;
         }
         .term-monitor-msg.shown { opacity: 1; transform: translateX(0); }
-        .term-monitor-msg.leaving { opacity: 0; transform: translateX(-10px); }
+        .term-monitor-msg.leaving { opacity: 0; transform: translateX(8px); }
         /* Floating model chooser inside the terminal pane (bottom right). */
         .terminal-model-fab {
             position: absolute;
@@ -1604,6 +1603,26 @@
             overflow: hidden;
         }
         .mp-panel.open { display: flex; }
+        /* Per-surface model bar: all three pickers live with their surface. */
+        .model-bar { display: flex; flex-direction: column; gap: 4px; }
+        .model-bar .model-picker { width: auto; }
+        .model-bar .model-picker-btn { width: 100%; justify-content: flex-start; max-width: 260px; }
+        .chat-model-bar { padding: 6px 12px; border-top: 1px solid rgba(255,255,255,0.06); }
+        .terminal-model-pop {
+            position: absolute;
+            right: 14px;
+            bottom: 56px;
+            z-index: 25;
+            width: 280px;
+            padding: 10px;
+            border-radius: 10px;
+            border: 1px solid rgba(255,255,255,0.12);
+            background: rgba(18, 20, 28, 0.92);
+            backdrop-filter: blur(18px) saturate(150%);
+            -webkit-backdrop-filter: blur(18px) saturate(150%);
+            box-shadow: 0 12px 30px rgba(0,0,0,0.4);
+        }
+        .terminal-model-pop[hidden] { display: none; }
         .mp-search {
             appearance: none;
             -webkit-appearance: none;
@@ -2744,6 +2763,8 @@
             <button type="button" id="chatCloseBtn" class="chat-stream-tabs-close" title="Collapse chat" aria-label="Collapse chat">×</button>
             </div>
             <div id="agentChatLog"></div>
+            <!-- Per-surface model controls: all three pickers live with the chat. -->
+            <div id="chatModelBar" class="model-bar chat-model-bar"></div>
             <!-- Footer: live phase line + input. Separate from the transcript
                  row so the waiting text can never overlap the last message. -->
             <div id="chatFooter">
@@ -2834,58 +2855,6 @@
                 <span class="throughput-label" id="prefillLabel">– tok/s</span>
                 <span class="throughput-ring" id="decodeRing"></span>
                 <span class="throughput-label" id="decodeLabel">– tok/s</span>
-            </div>
-            <button id="modelsPanelBtn" class="status-item models-panel-btn" type="button" title="Models: select agent/monitor/decision, stop &amp; unload" aria-expanded="false">models</button>
-            <div id="modelsPanel" class="models-panel" hidden>
-                <div class="models-panel-head"><span>Models</span><button id="modelsPanelClose" class="models-panel-close" type="button" aria-label="Close">×</button></div>
-                <div class="models-panel-body">
-                    <div class="models-picker-row"><div class="model-picker" id="modelPickerWrap">
-                    <button id="modelPickerBtn" class="model-picker-btn empty" type="button"
-                            title="Model for this tab's AGENT (drives the terminal). Applies to the next run."
-                            aria-haspopup="listbox" aria-expanded="false">
-                        <span class="mp-dot" id="modelPickerDot"></span>
-                        <span class="mp-label" id="modelPickerLabel">no models</span>
-                        <span class="mp-caret">▾</span>
-                    </button>
-                    <div class="mp-panel" id="modelPickerPanel" role="listbox" aria-label="Agent model">
-                        <input type="text" class="mp-search" id="modelPickerSearch" placeholder="Search models…" autocomplete="off" spellcheck="false" />
-                        <div class="mp-list" id="modelPickerList"></div>
-                    </div>
-                </div>
-                <div class="model-picker" id="monitorPickerWrap">
-                    <button id="monitorPickerBtn" class="model-picker-btn empty" type="button"
-                            title="Model for this tab's AMBIENT MONITOR (watches and comments)."
-                            aria-haspopup="listbox" aria-expanded="false">
-                        <span class="mp-dot" id="monitorPickerDot"></span>
-                        <span class="mp-label" id="monitorPickerLabel">no monitor model</span>
-                        <span class="mp-caret">▾</span>
-                    </button>
-                    <div class="mp-panel" id="monitorPickerPanel" role="listbox" aria-label="Monitor model">
-                        <input type="text" class="mp-search" id="monitorPickerSearch" placeholder="Search models…" autocomplete="off" spellcheck="false" />
-                        <div class="mp-list" id="monitorPickerList"></div>
-                    </div>
-                </div>
-                <div class="model-picker" id="decisionPickerWrap">
-                    <button id="decisionPickerBtn" class="model-picker-btn empty" type="button"
-                            title="Model for this tab's prompt-state DECISIONS (separate from the driver and monitor)."
-                            aria-haspopup="listbox" aria-expanded="false">
-                        <span class="mp-dot" id="decisionPickerDot"></span>
-                        <span class="mp-label" id="decisionPickerLabel">no decision model</span>
-                        <span class="mp-caret">▾</span>
-                    </button>
-                    <div class="mp-panel" id="decisionPickerPanel" role="listbox" aria-label="Decision model">
-                        <input type="text" class="mp-search" id="decisionPickerSearch" placeholder="Search models…" autocomplete="off" spellcheck="false" />
-                        <div class="mp-list" id="decisionPickerList"></div>
-                    </div>
-                </div>
-                <label class="models-toggle-row" title="Ambient monitors (trajectory + chat watchers) spend model calls continuously. Off = driver only, saves tokens.">
-                    <input type="checkbox" id="monitorsToggle" checked />
-                    <span>Monitors (ambient watchers)</span>
-                    <span id="monitorsToggleStatus" class="model-unload-status"></span>
-                </label>
-                <button id="modelUnloadBtn" class="model-unload-btn" type="button" title="Unload the currently loaded model from the GPU">Stop &amp; unload model</button>
-                <div id="modelUnloadStatus" class="model-unload-status"></div>
-                </div>
             </div>
             <button id="sessionBtn" title="New session (sibling of the current one)"
                     style="background:transparent;border:1px solid rgba(255,255,255,0.18);color:rgba(255,255,255,0.75);font-size:11px;padding:2px 8px;cursor:pointer;border-radius:4px;">+ session</button>
@@ -3746,14 +3715,23 @@
             fab.type = 'button';
             fab.className = 'terminal-model-fab';
             fab.textContent = '◇';
-            fab.title = 'Choose the agent model for this terminal (incl. none/off)';
+            fab.title = 'Models for this terminal: driver, monitor, decision (incl. none/off)';
+            const pop = document.createElement('div');
+            pop.className = 'terminal-model-pop model-bar';
+            pop.hidden = true;
+            panel.appendChild(pop);
+            const bar = registerModelBar(createModelBar(pop, 'term-' + terminalId, () => {
+                const info = terminals[terminalId];
+                return info ? (info.juliaId || '') : '';
+            }, true));
             fab.addEventListener('click', event => {
                 event.stopPropagation();
-                if (typeof setModelsOpen === 'function') setModelsOpen(true);
-                try {
-                    const btn = document.getElementById('modelPickerBtn');
-                    if (btn) btn.click();
-                } catch (e) {}
+                pop.hidden = !pop.hidden;
+                if (!pop.hidden && bar) bar.refresh();
+            });
+            document.addEventListener('click', event => {
+                if (pop.hidden) return;
+                if (!pop.contains(event.target) && event.target !== fab) pop.hidden = true;
             });
             panel.appendChild(fab);
         }
@@ -6845,14 +6823,17 @@
         // instance is created by createModelPicker; the change handler owns the
         // callJulia call and the agentModels state update.
         function createModelPicker(opts) {
-            const wrap = document.getElementById(opts.wrapId);
-            const btn = document.getElementById(opts.btnId);
-            const dot = document.getElementById(opts.dotId);
-            const label = document.getElementById(opts.labelId);
-            const panel = document.getElementById(opts.panelId);
-            const search = document.getElementById(opts.searchId);
-            const listEl = document.getElementById(opts.listId);
-            if (!wrap || !btn) return null;
+            // opts.root scopes the ids to a surface (terminal pane, chat panel);
+            // without it the legacy document-wide ids are used.
+            const q = id => opts.root ? opts.root.querySelector('#' + id) : document.getElementById(id);
+            const wrap = q(opts.wrapId);
+            const btn = q(opts.btnId);
+            const dot = q(opts.dotId);
+            const label = q(opts.labelId);
+            const panel = q(opts.panelId);
+            const search = q(opts.searchId);
+            const listEl = q(opts.listId);
+            if (!wrap || !btn || !label || !panel || !search || !listEl) return null;
             let value = '';
             let groups = [];
             let available = [];
@@ -7078,6 +7059,124 @@
             };
         }
 
+        // A self-contained bar with driver/monitor/decision pickers scoped to
+        // ONE surface (a terminal pane, the chat panel). getSessionId() returns
+        // the session id the surface currently represents.
+        function createModelBar(root, prefix, getSessionId, extras = false) {
+            if (!root) return null;
+            const id = (role, part) => prefix + '-' + role + '-' + part;
+            const widget = (role, emptyLabel, title) =>
+                '<div class="model-picker" id="' + id(role, 'wrap') + '">' +
+                  '<button id="' + id(role, 'btn') + '" class="model-picker-btn empty" type="button" title="' + title + '" aria-haspopup="listbox" aria-expanded="false">' +
+                    '<span class="mp-dot" id="' + id(role, 'dot') + '"></span>' +
+                    '<span class="mp-label" id="' + id(role, 'label') + '">' + emptyLabel + '</span>' +
+                    '<span class="mp-caret">▾</span>' +
+                  '</button>' +
+                  '<div class="mp-panel" id="' + id(role, 'panel') + '" role="listbox" aria-label="' + title + '">' +
+                    '<input type="text" class="mp-search" id="' + id(role, 'search') + '" placeholder="Search models…" autocomplete="off" spellcheck="false" />' +
+                    '<div class="mp-list" id="' + id(role, 'list') + '"></div>' +
+                  '</div>' +
+                '</div>';
+            root.innerHTML =
+                widget('actor', 'no driver model', 'Agent model for this surface — drives the terminal') +
+                widget('monitor', 'no monitor model', 'Ambient monitor model for this surface') +
+                widget('decision', 'no decision model', 'Prompt-state decision model for this surface') +
+                (extras ?
+                  '<label class="models-toggle-row" title="Ambient monitors spend model calls continuously. Off = driver only.">' +
+                    '<input type="checkbox" id="' + id('monitors', 'toggle') + '" checked />' +
+                    '<span>Monitors (ambient)</span>' +
+                    '<span id="' + id('monitors', 'status') + '" class="model-unload-status"></span>' +
+                  '</label>' +
+                  '<button id="' + id('unload', 'btn') + '" class="model-unload-btn" type="button" title="Unload the currently loaded model from the GPU">Stop &amp; unload model</button>' +
+                  '<div id="' + id('unload', 'status') + '" class="model-unload-status"></div>' : '');
+            const mk = (role, emptyLabel) => createModelPicker({
+                root, wrapId: id(role, 'wrap'), btnId: id(role, 'btn'), dotId: id(role, 'dot'),
+                labelId: id(role, 'label'), panelId: id(role, 'panel'),
+                searchId: id(role, 'search'), listId: id(role, 'list'), emptyLabel,
+                onChange: v => applyModel(role, v)
+            });
+            const pickers = {
+                actor: mk('actor', 'no driver model'),
+                monitor: mk('monitor', 'no monitor model'),
+                decision: mk('decision', 'no decision model')
+            };
+            function applyState(state) {
+                if (!state) return;
+                const avail = state.available || [];
+                if (pickers.actor) pickers.actor.setState({ providers: state.providers, available: avail, value: state.current || '', flatAvailable: avail });
+                if (pickers.monitor) pickers.monitor.setState({ providers: state.providers, available: avail, value: state.monitor || '', flatAvailable: avail });
+                if (pickers.decision) pickers.decision.setState({ providers: null, available: state.decision_models || [], value: state.decision || '', flatAvailable: state.decision_models || [] });
+            }
+            async function applyModel(role, want) {
+                const sid = getSessionId();
+                const binding = role === 'actor' ? 'flootySetModel'
+                              : role === 'monitor' ? 'flootySetMonitorModel' : 'flootySetDecisionModel';
+                let state = null;
+                try { state = await callJulia(binding, JSON.stringify({ model: want, terminal_id: sid })); } catch (e) {}
+                if (state && state.success) applyState(state);
+                // Keep the tab's glyph in sync even when the state response is stale.
+                if (role === 'actor') {
+                    const info = terminals[sid];
+                    if (info) info.model = want;
+                    refreshTerminalModelFabs();
+                }
+            }
+            if (extras) {
+                const mToggle = root.querySelector('#' + id('monitors', 'toggle'));
+                const mStatus = root.querySelector('#' + id('monitors', 'status'));
+                const uBtn = root.querySelector('#' + id('unload', 'btn'));
+                const uStatus = root.querySelector('#' + id('unload', 'status'));
+                if (mToggle) mToggle.addEventListener('change', async () => {
+                    if (mStatus) mStatus.textContent = mToggle.checked ? 'starting…' : 'stopping…';
+                    try {
+                        const r = await callJulia('flootyToggleMonitors', JSON.stringify({ enabled: mToggle.checked }));
+                        if (mStatus) mStatus.textContent = r && r.enabled ? '' : 'driver only — monitors off';
+                    } catch (e) { if (mStatus) mStatus.textContent = 'toggle failed: ' + String(e); }
+                });
+                if (uBtn) uBtn.addEventListener('click', async () => {
+                    uBtn.disabled = true;
+                    if (uStatus) uStatus.textContent = 'unloading…';
+                    try {
+                        const r = await callJulia('flootyModelUnload', JSON.stringify({ save: true }));
+                        if (uStatus) uStatus.textContent = r && r.success
+                            ? 'model unloaded' : ('unload failed: ' + ((r && r.error) || 'unknown'));
+                    } catch (e) {
+                        if (uStatus) uStatus.textContent = 'unload failed: ' + String(e);
+                    } finally { uBtn.disabled = false; }
+                });
+            }
+            async function refresh() {
+                const sid = getSessionId();
+                let state = null;
+                try { state = await callJulia('flootyModels', JSON.stringify({ terminal_id: sid })); } catch (e) {}
+                if (state && state.success) applyState(state);
+                if (extras) {
+                    const mToggle = root.querySelector('#' + id('monitors', 'toggle'));
+                    const mStatus = root.querySelector('#' + id('monitors', 'status'));
+                    if (mToggle) {
+                        try {
+                            const r = await callJulia('flootyMonitorsState', JSON.stringify({}));
+                            if (r && typeof r.enabled === 'boolean') mToggle.checked = r.enabled;
+                            if (mStatus) mStatus.textContent = r && r.enabled ? '' : 'driver only — monitors off';
+                        } catch (e) {}
+                    }
+                }
+            }
+            return { root, refresh, applyState, pickers };
+        }
+
+        // Registry of per-surface bars so a peer/model-list change refreshes
+        // every surface, not just the globally active one.
+        const MODEL_BARS = [];
+        function registerModelBar(bar) { if (bar) MODEL_BARS.push(bar); return bar; }
+        function refreshAllModelBars() { for (const bar of MODEL_BARS) { try { bar.refresh(); } catch (e) {} } }
+
+        const chatModelBar = registerModelBar(createModelBar(
+            document.getElementById('chatModelBar'), 'chat', () => {
+                const info = activeChatInfo();
+                return (info && (info.juliaId || info.sessionId || info.id)) || CHAT_SESSION_ID || '';
+            }));
+
         const actorPicker   = createModelPicker({ wrapId: 'modelPickerWrap',    btnId: 'modelPickerBtn',    dotId: 'modelPickerDot',    labelId: 'modelPickerLabel',    panelId: 'modelPickerPanel',
             searchId: 'modelPickerSearch', listId: 'modelPickerList',    emptyLabel: 'no models',         onChange: pickActorModel   });
         const monitorPicker = createModelPicker({ wrapId: 'monitorPickerWrap',  btnId: 'monitorPickerBtn',  dotId: 'monitorPickerDot',  labelId: 'monitorPickerLabel',  panelId: 'monitorPickerPanel',
@@ -7194,7 +7293,7 @@
                                     providers: state.providers || [] };
                     const tabNow = terminals[activeTerminalId];
                     if (tabNow) tabNow.model = agentModels.current;   // per-tab memory
-                    renderPickers();
+                    refreshAllModelBars();
                     // Cache-first: the backend serves cached lists immediately and
                     // refreshes in the background. Do NOT poll aggressively (that
                     // hammered every provider/SSH on each tab switch). A single
@@ -7212,9 +7311,9 @@
             } catch (e) { /* no agent package in this process: leave it empty */ }
         }
 
-        // The pickers refresh the state themselves on open; the first answer
-        // is populated here.
-        renderPickers();
+        // Each surface's picker bar refreshes its own state on open; seed them
+        // once here and whenever the reachable model set changes.
+        refreshAllModelBars();
         refreshAgentModels();
 
         // EVENT-DRIVEN MODEL LIST: peers can join/leave at any time, so Julia
