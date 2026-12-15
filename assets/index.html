@@ -1855,6 +1855,17 @@
         /* Folded sibling tabs share the MAIN left rail (no second column). */
         #siblingFoldRail { display: none !important; }
         .sibling-fold-sep { width: 22px; height: 1px; margin: 6px auto; background: rgba(255,255,255,0.18); flex: none; }
+        .sibling-fold-label {
+            writing-mode: vertical-rl;
+            text-orientation: mixed;
+            font-size: 10px;
+            font-weight: 700;
+            letter-spacing: 0.18em;
+            color: rgba(255,255,255,0.4);
+            padding: 6px 0;
+            user-select: none;
+            flex: none;
+        }
         .sibling-fold-tab {
             width: 26px; height: 26px;
             border-radius: 6px;
@@ -5380,8 +5391,50 @@
             el.hidden = !show;
             if (!show) return;
             el.textContent = '';
+            // Generic sibling map: the host surface itself plus every session
+            // parented under it (any type), so folding everything shows the
+            // full compound layout for navigation. Fall back to folded kinds.
+            const entries = (typeof tabEntries === 'function') ? tabEntries() : [];
+            const hostId = sharedSiblingHostId || '';
+            const boxes = [];
+            const seenSid = new Set();
+            const pushEntry = e => {
+                if (!e || (e.sid && seenSid.has(e.sid))) return;
+                if (e.sid) seenSid.add(e.sid);
+                boxes.push(e);
+            };
+            const hostEntry = hostId ? entries.find(e => e.sid === hostId) : null;
+            if (hostEntry) pushEntry(hostEntry);
+            for (const e of entries) if (hostId && e.parent === hostId) pushEntry(e);
+            if (!boxes.length && typeof currentEntry === 'function') {
+                const cur = currentEntry(entries);
+                if (cur) {
+                    pushEntry(cur);
+                    for (const e of entries)
+                        if (e !== cur && cur.parent && e.parent === cur.parent) pushEntry(e);
+                }
+            }
+            const coveredKinds = new Set(boxes.map(e => siblingKindOf(e.info || e)));
+            for (const e of boxes) {
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'phantom-box';
+                b.title = (e.name || e.kind) + ' — click to open';
+                const g = document.createElement('span');
+                g.className = 'phantom-glyph';
+                g.textContent = (typeof glyphOf === 'function') ? glyphOf(e) : '?';
+                const l = document.createElement('span');
+                l.textContent = e.name || e.kind;
+                b.appendChild(g);
+                b.appendChild(l);
+                b.addEventListener('click', () => {
+                    if (typeof activateEntry === 'function') activateEntry(e);
+                    else unfoldPaneExclusive(siblingKindOf(e.info || e));
+                });
+                el.appendChild(b);
+            }
             for (const d of FOLDABLE_CENTER_PANES) {
-                if (!foldedPanes.has(d.kind)) continue;
+                if (!foldedPanes.has(d.kind) || coveredKinds.has(d.kind)) continue;
                 const b = document.createElement('button');
                 b.type = 'button';
                 b.className = 'phantom-box';
@@ -5396,15 +5449,34 @@
                 b.addEventListener('click', () => unfoldPaneExclusive(d.kind));
                 el.appendChild(b);
             }
+            const addBox = document.createElement('button');
+            addBox.type = 'button';
+            addBox.className = 'phantom-box phantom-add';
+            addBox.title = 'Add a sibling session here';
+            const ag = document.createElement('span');
+            ag.className = 'phantom-glyph';
+            ag.textContent = '+';
+            const al = document.createElement('span');
+            al.textContent = 'New sibling';
+            addBox.appendChild(ag);
+            addBox.appendChild(al);
+            addBox.addEventListener('click', () => {
+                if (typeof openSessionChooser === 'function') openSessionChooser('sibling');
+            });
+            el.appendChild(addBox);
         }
         function syncSiblingFoldRail() {
             const rail = document.getElementById('terminal-tabs');
             if (!rail) return;
-            rail.querySelectorAll('.sibling-fold-tab, .sibling-fold-sep').forEach(e => e.remove());
+            rail.querySelectorAll('.sibling-fold-tab, .sibling-fold-sep, .sibling-fold-label').forEach(e => e.remove());
             if (foldedPanes.size) {
                 const sep = document.createElement('div');
                 sep.className = 'sibling-fold-sep';
                 rail.appendChild(sep);
+                const lbl = document.createElement('div');
+                lbl.className = 'sibling-fold-label';
+                lbl.textContent = 'SIBLINGS';
+                rail.appendChild(lbl);
                 for (const d of FOLDABLE_CENTER_PANES) {
                     if (!foldedPanes.has(d.kind)) continue;
                     const b = document.createElement('button');
@@ -8708,24 +8780,6 @@
                     if (kind === 'editor') root.classList.add('fold-parent');
                     else if (!root.classList.contains('editor-sharing') && !root.classList.contains('sibling-sharing')) root.classList.remove('fold-parent');
                 }
-                let toggle = document.getElementById('foldParentToggle');
-                if (!toggle) {
-                    const host = document.getElementById('terminal-container');
-                    if (host) {
-                        toggle = document.createElement('button');
-                        toggle.id = 'foldParentToggle';
-                        toggle.className = 'fold-parent-toggle';
-                        toggle.type = 'button';
-                        toggle.title = 'Fold / unfold the parent terminal interface';
-                        toggle.textContent = '⇤';
-                        toggle.addEventListener('click', event => {
-                            event.stopPropagation();
-                            root.classList.toggle('fold-parent');
-                        });
-                        host.appendChild(toggle);
-                    }
-                }
-                if (toggle) toggle.hidden = !(kind === 'editor' || root.classList.contains('editor-sharing') || root.classList.contains('sibling-sharing') || root.classList.contains('fold-parent'));
             }
             const applyLayout = state => {
                 if (!state || !state.success) return;
