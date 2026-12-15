@@ -1065,11 +1065,18 @@
             border: none;
             border-top: 1px solid rgba(255,255,255,0.12);
             display: flex;
+            flex-direction: column;
             align-items: center;
-            justify-content: center;
+            justify-content: flex-start;
+            writing-mode: horizontal-tb;
+            padding-top: 10px;
+            gap: 8px;
         }
         .right-fold-rail > button:first-child { border-top: none; }
-        .right-fold-rail > #workspaceRailToggle { flex: 1.15 1 auto; }
+        .right-fold-rail .fold-seg-label {
+            writing-mode: vertical-rl;
+            text-orientation: mixed;
+        }
         .chat-rail-toggle { flex: none; width: 30px; border: none; border-left: 1px solid rgba(255, 255, 255, 0.1); background: transparent; color: rgba(255, 255, 255, 0.4); font-size: 10px; font-weight: 700; letter-spacing: 0.18em; writing-mode: vertical-rl; text-orientation: mixed; cursor: pointer; transition: color 0.2s ease, background 0.2s ease; }
         .chat-rail-toggle:hover { color: rgba(255, 255, 255, 0.92); background: rgba(255, 255, 255, 0.06); }
         .chat-rail-toggle:focus-visible { outline: 1px solid rgba(255, 255, 255, 0.35); outline-offset: -2px; }
@@ -1886,21 +1893,29 @@
             flex: 1 1 auto;
             min-height: 48px;
             width: 100%;
-            writing-mode: vertical-rl;
-            text-orientation: mixed;
             display: flex;
+            flex-direction: column;
             align-items: center;
-            justify-content: center;
-            font-size: 10px;
-            font-weight: 700;
-            letter-spacing: 0.18em;
+            justify-content: flex-start;
+            gap: 8px;
             color: rgba(255,255,255,0.55);
             background: transparent;
             border: none;
             border-top: 1px solid rgba(255,255,255,0.12);
             cursor: pointer;
-            padding: 8px 0;
+            padding: 10px 0;
         }
+        .fold-seg-icon { font-size: 13px; line-height: 1; writing-mode: horizontal-tb; }
+        .fold-seg-label {
+            writing-mode: vertical-rl;
+            text-orientation: mixed;
+            font-size: 10px;
+            font-weight: 700;
+            letter-spacing: 0.18em;
+        }
+        /* Many folded panes: icons only (labels would not fit). */
+        #terminal-tabs.icons-only .fold-seg-label { display: none; }
+        #terminal-tabs.icons-only .sibling-fold-seg { justify-content: center; padding-top: 0; }
         .sibling-fold-seg:hover { color: #fff; background: rgba(177,140,255,0.18); }
         .sibling-fold-label {
             writing-mode: vertical-rl;
@@ -3078,8 +3093,8 @@
                     </div>
                 </aside>
                 <div id="rightFoldRail" class="right-fold-rail" hidden aria-label="Folded right panels">
-                    <button type="button" id="workspaceRailToggle" class="workspace-rail-toggle" hidden title="Open workspace">WORKSPACE</button>
-                    <button type="button" id="chatRailToggle" class="chat-rail-toggle" hidden title="Open chat">CHAT</button>
+                    <button type="button" id="workspaceRailToggle" class="workspace-rail-toggle" hidden title="Open workspace"><span class="fold-seg-icon">{ }</span><span class="fold-seg-label">WORKSPACE</span></button>
+                    <button type="button" id="chatRailToggle" class="chat-rail-toggle" hidden title="Open chat"><span class="fold-seg-icon">[ ]</span><span class="fold-seg-label">CHAT</span></button>
                 </div>
             </div>
         </div>
@@ -5541,16 +5556,25 @@
             const rail = document.getElementById('terminal-tabs');
             if (!rail) return;
             rail.querySelectorAll('.sibling-fold-tab, .sibling-fold-sep, .sibling-fold-label, .sibling-fold-seg').forEach(e => e.remove());
+            rail.classList.remove('icons-only');
             if (foldedPanes.size) {
                 const sep = document.createElement('div');
                 sep.className = 'sibling-fold-sep';
                 rail.appendChild(sep);
+                rail.classList.toggle('icons-only', foldedPanes.size >= 4);
                 for (const d of FOLDABLE_CENTER_PANES) {
                     if (!foldedPanes.has(d.kind)) continue;
                     const b = document.createElement('button');
                     b.type = 'button';
                     b.className = 'sibling-fold-seg';
-                    b.textContent = d.label.toUpperCase();
+                    const ic = document.createElement('span');
+                    ic.className = 'fold-seg-icon';
+                    ic.textContent = d.glyph;
+                    const lb = document.createElement('span');
+                    lb.className = 'fold-seg-label';
+                    lb.textContent = d.label.toUpperCase();
+                    b.appendChild(ic);
+                    b.appendChild(lb);
                     b.title = d.label + ' — click to unfold';
                     b.addEventListener('click', () => unfoldPaneExclusive(d.kind));
                     rail.appendChild(b);
