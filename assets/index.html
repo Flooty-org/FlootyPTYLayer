@@ -1806,6 +1806,37 @@
             width: 2px;
         }
         .workspace.sibling-sharing #chatResizer { display: block; }
+        /* Phantom layout: when every center pane is folded to the left rail,
+           this ghost map occupies the freed center space instead of a hole.
+           Click a ghost box to unfold that pane back into the center. */
+        #phantomLayout {
+            flex: 1 1 auto;
+            min-width: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-wrap: wrap;
+            gap: 14px;
+            padding: 24px;
+        }
+        #phantomLayout[hidden] { display: none; }
+        .phantom-box {
+            width: min(220px, 34%);
+            aspect-ratio: 16 / 10;
+            border: 1.5px dashed rgba(255, 255, 255, 0.28);
+            border-radius: 12px;
+            background: rgba(255, 255, 255, 0.03);
+            color: rgba(233, 240, 255, 0.65);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            cursor: pointer;
+            font: 12px Menlo, Consolas, monospace;
+        }
+        .phantom-box:hover { border-color: rgba(177, 140, 255, 0.75); color: #fff; background: rgba(177,140,255,0.07); }
+        .phantom-box .phantom-glyph { font-size: 26px; line-height: 1; }
         /* Left fold rail: folded sibling panes live here as tabs (like the
            workspace rail, but on the left). One unfolded at a time while
            sharing; click a tab to bring that pane back. */
@@ -2911,6 +2942,7 @@
                 </div>
 
                 <!-- Activity rail — the per-session agent conversation. -->
+                <div id="phantomLayout" class="phantom-layout" hidden aria-label="Folded center panes"></div>
                 <div id="chatResizer" title="Drag to resize the chat pane (double-click resets)"></div>
 
                 <div class="thinking-panel" id="thinkingPanel">
@@ -5331,6 +5363,36 @@
             { kind: 'filetree', sel: '#fileTreePanel', glyph: '☰', label: 'File tree' },
         ];
         const foldedPanes = new Set();
+        function syncPhantomLayout() {
+            const el = document.getElementById('phantomLayout');
+            if (!el) return;
+            const anyCenterVisible = FOLDABLE_CENTER_PANES.some(d => {
+                const panel = document.querySelector(d.sel);
+                return panel && panel.offsetParent !== null &&
+                    getComputedStyle(panel).display !== 'none' &&
+                    panel.getBoundingClientRect().width > 50;
+            });
+            const show = foldedPanes.size > 0 && !anyCenterVisible;
+            el.hidden = !show;
+            if (!show) return;
+            el.textContent = '';
+            for (const d of FOLDABLE_CENTER_PANES) {
+                if (!foldedPanes.has(d.kind)) continue;
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'phantom-box';
+                b.title = d.label + ' — click to unfold';
+                const g = document.createElement('span');
+                g.className = 'phantom-glyph';
+                g.textContent = d.glyph;
+                const l = document.createElement('span');
+                l.textContent = d.label;
+                b.appendChild(g);
+                b.appendChild(l);
+                b.addEventListener('click', () => unfoldPaneExclusive(d.kind));
+                el.appendChild(b);
+            }
+        }
         function syncSiblingFoldRail() {
             const rail = document.getElementById('siblingFoldRail');
             if (!rail) return;
@@ -5346,6 +5408,7 @@
                 b.addEventListener('click', () => unfoldPaneExclusive(d.kind));
                 rail.appendChild(b);
             }
+            syncPhantomLayout();
         }
         function setPaneFolded(kind, folded) {
             const ws = document.querySelector('.workspace');
