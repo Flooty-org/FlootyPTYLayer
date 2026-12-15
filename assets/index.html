@@ -2908,6 +2908,7 @@
             <div class="settings-row">
                 <label for="setDefaultSessionType">Default / main session type</label>
                 <select id="setDefaultSessionType" class="settings-select">
+                    <option value="">Empty container (phantom launches siblings)</option>
                     <option value="chat">Chat (root conversation)</option>
                     <option value="terminal">Terminal (compound: terminal + chat + workspace)</option>
                     <option value="editor">Editor</option>
@@ -5474,7 +5475,9 @@
                     getComputedStyle(panel).display !== 'none' &&
                     panel.getBoundingClientRect().width > 50;
             });
-            const show = foldedPanes.size > 0 && !anyCenterVisible;
+            const wsRoot = document.querySelector('.workspace');
+            const emptyContainer = wsRoot && wsRoot.dataset.emptyContainer === '1';
+            const show = !anyCenterVisible && (foldedPanes.size > 0 || emptyContainer);
             el.hidden = !show;
             if (!show) return;
             el.textContent = '';
@@ -10178,7 +10181,10 @@
             root.style.setProperty('--ui-opacity', String(s.uiOpacity));
             const grain = document.getElementById('grain');
             if (grain) grain.style.opacity = String(s.grain);
-            root.dataset.defaultSession = String(s.defaultSessionType || 'chat');
+            root.dataset.defaultSession = String(s.defaultSessionType || '');
+            // Empty container: phantom launches the first sibling(s).
+            root.dataset.emptyContainer = (s.defaultSessionType === '') ? '1' : '0';
+            try { syncPhantomLayout(); } catch (_) {}
         }
 
         function settingsLabel(key, v, digits) {
@@ -10193,7 +10199,7 @@
                 if (label) label.textContent = settingsLabel(key, currentSettings[key], digits);
             }
             const typeSelect = document.getElementById('setDefaultSessionType');
-            if (typeSelect) typeSelect.value = currentSettings.defaultSessionType || 'chat';
+            if (typeSelect) typeSelect.value = (currentSettings.defaultSessionType === undefined || currentSettings.defaultSessionType === null) ? 'chat' : String(currentSettings.defaultSessionType);
         }
 
         function saveUiSettings() {
@@ -10212,6 +10218,30 @@
         }
         window.toggleSettingsPanel = toggleSettingsPanel;
 
+        // Boot: the container's FIRST sibling is the configured default type
+        // (chat = the root conversation itself; empty = phantom launches it;
+        // anything else is spawned beside the chat as a sibling interface).
+        let bootedDefaultSibling = false;
+        function bootDefaultSibling() {
+            if (bootedDefaultSibling) return;
+            bootedDefaultSibling = true;
+            const kind = currentSettings.defaultSessionType;
+            if (kind === '' || kind === 'chat' || kind === undefined || kind === null) {
+                try { syncPhantomLayout(); } catch (_) {}
+                return;
+            }
+            if (Object.keys(terminals).length || Object.keys(browserTabs).length) return;
+            const parentId = CHAT_SESSION_ID || '';
+            try {
+                if (kind === 'terminal') createTerminal({ parentSession: parentId, name: 'terminal' });
+                else if (kind === 'editor') spawnEditorSession(parentId);
+                else if (kind === 'typst') spawnTypstSession(parentId);
+                else if (kind === 'filetree') spawnFileTreeSession(parentId);
+                else if (kind === 'browser') callJulia('flootyNewBrowserSession',
+                    JSON.stringify({ parent_id: parentId, url: 'about:blank', name: 'browser' }));
+            } catch (_) {}
+        }
+
         function loadUiSettings() {
             return callJulia('flootySettingsLoad', '{}').then(function (result) {
                 if (result && result.success && result.settings &&
@@ -10220,9 +10250,11 @@
                 }
                 applySettings(currentSettings);
                 syncSettingsPanel();
+                bootDefaultSibling();
             }).catch(function () {
                 applySettings(currentSettings);
                 syncSettingsPanel();
+                bootDefaultSibling();
             });
         }
 

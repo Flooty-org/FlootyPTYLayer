@@ -1056,8 +1056,7 @@ end
 
 "Persist the root/MAIN session type choice."
 function setDefaultSessionType!(kind::AbstractString)
-    k = lowercase(strip(String(kind)))
-    isempty(k) && (k = "chat")
+    k = lowercase(strip(String(kind)))   # "" = empty container (phantom launches first sibling)
     settings = lock(SETTINGS_CACHE_LOCK) do
         s = SETTINGS_CACHE[] === nothing ? copy(DEFAULT_SETTINGS) : copy(SETTINGS_CACHE[])
         s["defaultSessionType"] = k
