@@ -1806,6 +1806,69 @@
             width: 2px;
         }
         .workspace.sibling-sharing #chatResizer { display: block; }
+        /* Left fold rail: folded sibling panes live here as tabs (like the
+           workspace rail, but on the left). One unfolded at a time while
+           sharing; click a tab to bring that pane back. */
+        .sibling-fold-rail {
+            flex: none;
+            width: 36px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 4px;
+            padding-top: 8px;
+            border-right: 1px solid rgba(255,255,255,0.08);
+            background: rgba(16,18,24,0.55);
+        }
+        .sibling-fold-rail[hidden] { display: none; }
+        .sibling-fold-tab {
+            width: 26px; height: 26px;
+            border-radius: 6px;
+            border: 1px solid rgba(255,255,255,0.14);
+            background: rgba(255,255,255,0.05);
+            color: rgba(233,240,255,0.8);
+            font-size: 12px;
+            cursor: pointer;
+        }
+        .sibling-fold-tab:hover { background: rgba(177,140,255,0.25); color: #fff; }
+        .workspace.pane-folded-terminal #terminal-container,
+        .workspace.pane-folded-editor #typstPanel,
+        .workspace.pane-folded-browser #browserPanel,
+        .workspace.pane-folded-pdf #pdfPanel,
+        .workspace.pane-folded-world #worldPanel,
+        .workspace.pane-folded-filetree #fileTreePanel { display: none !important; }
+        /* Hover fold handles at the CENTER of each pane's edge. */
+        .pane-fold-handle {
+            position: absolute;
+            top: 50%;
+            transform: translateY(-50%);
+            z-index: 60;
+            width: 18px; height: 44px;
+            border-radius: 0 6px 6px 0;
+            border: 1px solid rgba(255,255,255,0.16);
+            border-left: none;
+            background: rgba(24,26,34,0.85);
+            color: rgba(233,240,255,0.85);
+            font-size: 14px;
+            line-height: 1;
+            cursor: pointer;
+            opacity: 0;
+            transition: opacity 0.15s ease;
+        }
+        .workspace-body > *:hover > .pane-fold-handle,
+        .workspace-body > .pane-fold-handle:hover { opacity: 1; }
+        .pane-fold-handle.right-edge { left: auto; right: 0; border-radius: 6px 0 0 6px; border-left: 1px solid rgba(255,255,255,0.16); border-right: none; }
+        #terminal-container, #typstPanel, #browserPanel, #pdfPanel, .world-panel,
+        #fileTreePanel, #thinkingPanel, #workspacePanel { position: relative; }
+        .status-toggle-btn {
+            background: transparent;
+            border: 1px solid rgba(255,255,255,0.18);
+            color: rgba(255,255,255,0.75);
+            font-size: 11px;
+            padding: 2px 8px;
+            cursor: pointer;
+            border-radius: 4px;
+        }
         /* Draggable divider between editor|PDF and chat|workspace. The grip
            IS the margin line — single hairline, no duplicated panel border. */
         #typstResizer, #wsResizer {
@@ -2796,6 +2859,7 @@
                  level); no nested tree in the left rail. -->
             <div id="childTabs" class="child-tabs"></div>
             <div class="workspace-body">
+                <div id="siblingFoldRail" class="sibling-fold-rail" hidden aria-label="Folded panes"></div>
                 <aside id="fileTreePanel" class="file-tree-panel" hidden aria-label="File tree">
                     <div class="file-tree-header">
                         <div class="file-tree-title">
@@ -2957,6 +3021,8 @@
             </div>
             <button id="sessionBtn" title="New session (sibling of the current one)"
                     style="background:transparent;border:1px solid rgba(255,255,255,0.18);color:rgba(255,255,255,0.75);font-size:11px;padding:2px 8px;cursor:pointer;border-radius:4px;">+ session</button>
+            <button type="button" id="statusChatToggle" class="status-toggle-btn" title="Show/hide chat panel">Chat</button>
+            <button type="button" id="statusWorkspaceToggle" class="status-toggle-btn" title="Show/hide workspace panel">Workspace</button>
             <button id="splitBtn" title="Split the pane: Alt+D vertical (side by side), Alt+Shift+D horizontal (stacked)"
                     style="background:transparent;border:1px solid rgba(255,255,255,0.18);color:rgba(255,255,255,0.75);font-size:11px;padding:2px 8px;cursor:pointer;border-radius:4px;">split</button>
             <div id="ownershipPill" class="owner-user" style="display:none"
@@ -5254,6 +5320,102 @@
             grip.addEventListener('pointerup', end);
             grip.addEventListener('pointercancel', end);
         }
+
+        // ---- pane folding (tabs in the left rail) ---------------------------
+        const FOLDABLE_CENTER_PANES = [
+            { kind: 'terminal', sel: '#terminal-container', glyph: '>_', label: 'Terminal' },
+            { kind: 'editor', sel: '#typstPanel', glyph: '✎', label: 'Editor' },
+            { kind: 'browser', sel: '#browserPanel', glyph: '◉', label: 'Browser' },
+            { kind: 'pdf', sel: '#pdfPanel', glyph: '▣', label: 'PDF' },
+            { kind: 'world', sel: '#worldPanel', glyph: '◎', label: 'World' },
+            { kind: 'filetree', sel: '#fileTreePanel', glyph: '☰', label: 'File tree' },
+        ];
+        const foldedPanes = new Set();
+        function syncSiblingFoldRail() {
+            const rail = document.getElementById('siblingFoldRail');
+            if (!rail) return;
+            rail.hidden = foldedPanes.size === 0;
+            rail.textContent = '';
+            for (const d of FOLDABLE_CENTER_PANES) {
+                if (!foldedPanes.has(d.kind)) continue;
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'sibling-fold-tab';
+                b.textContent = d.glyph;
+                b.title = d.label + ' — click to unfold';
+                b.addEventListener('click', () => unfoldPaneExclusive(d.kind));
+                rail.appendChild(b);
+            }
+        }
+        function setPaneFolded(kind, folded) {
+            const ws = document.querySelector('.workspace');
+            if (folded) foldedPanes.add(kind); else foldedPanes.delete(kind);
+            ws && ws.classList.toggle('pane-folded-' + kind, folded);
+            if (!folded && kind === 'terminal') {
+                const c = document.getElementById('terminal-container');
+                if (c && siblingHostEl === c) restoreSiblingHostFlex();
+                const t = terminals[activeTerminalId];
+                t && setTimeout(() => { try { t.fitAddon.fit(); } catch (_) {} }, 0);
+            }
+            if (!folded && kind === 'editor') {
+                const tp = document.getElementById('typstPanel');
+                if (tp) tp.hidden = false;
+            }
+            syncSiblingFoldRail();
+        }
+        function unfoldPaneExclusive(kind) {
+            const ws = document.querySelector('.workspace');
+            const sharing = ws && ws.classList.contains('sibling-sharing');
+            if (sharing) {
+                for (const d of FOLDABLE_CENTER_PANES) {
+                    if (d.kind !== kind && d.kind !== 'filetree' && !foldedPanes.has(d.kind))
+                        setPaneFolded(d.kind, true);
+                }
+            }
+            setPaneFolded(kind, false);
+            if (kind === 'terminal' && activeTerminalId) {
+                const t = terminals[activeTerminalId];
+                t && setTimeout(() => { try { t.term.focus(); } catch (_) {} }, 0);
+            }
+        }
+        function installPaneFoldHandles() {
+            for (const d of FOLDABLE_CENTER_PANES) {
+                const el = document.querySelector(d.sel);
+                if (!el || el.querySelector(':scope > .pane-fold-handle[data-pane-kind="' + d.kind + '"]')) continue;
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'pane-fold-handle';
+                b.dataset.paneKind = d.kind;
+                b.textContent = '‹';
+                b.title = 'Fold ' + d.label + ' to the left rail';
+                b.addEventListener('click', e => { e.stopPropagation(); setPaneFolded(d.kind, true); });
+                el.appendChild(b);
+            }
+            const chatPanel = document.getElementById('thinkingPanel');
+            if (chatPanel && !chatPanel.querySelector(':scope > .pane-fold-handle[data-pane-kind="chat"]')) {
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'pane-fold-handle right-edge';
+                b.dataset.paneKind = 'chat';
+                b.textContent = '›';
+                b.title = 'Fold chat to the right rail';
+                b.addEventListener('click', e => { e.stopPropagation(); window.flootyChatSetOpen && window.flootyChatSetOpen(false); });
+                chatPanel.appendChild(b);
+            }
+            const wsPanel = document.getElementById('workspacePanel');
+            if (wsPanel && !wsPanel.querySelector(':scope > .pane-fold-handle[data-pane-kind="workspace"]')) {
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'pane-fold-handle right-edge';
+                b.dataset.paneKind = 'workspace';
+                b.textContent = '›';
+                b.title = 'Fold workspace to the right rail';
+                b.addEventListener('click', e => { e.stopPropagation(); window.flootyWorkspaceSetOpen && window.flootyWorkspaceSetOpen(false); });
+                wsPanel.appendChild(b);
+            }
+        }
+
+        installPaneFoldHandles();
 
         // With no terminal, CHAT_ONLY *is* the visible chat surface: events for it
         // must repaint the rail (a terminal-tab comparison alone left it stale —
@@ -8447,6 +8609,16 @@
             // Expose the toggle so non-IIFE code (session activation) can drive it.
             window.flootyWorkspaceSetOpen = (open, persist = true, refreshOnOpen = true) =>
                 setOpen(open, persist, refreshOnOpen);
+            // The x button CLOSES the panel (no rail); folding is the > handle.
+            window.flootyWorkspaceCloseFully = () => {
+                if (railRevealTimer) { clearTimeout(railRevealTimer); railRevealTimer = 0; }
+                workspaceUserCollapsed = true;
+                try { localStorage.setItem(WORKSPACE_COLLAPSED_KEY, 'true'); } catch (_) {}
+                panel.classList.add('closed');
+                panel.setAttribute('aria-hidden', 'true');
+                if (wsResizer) wsResizer.hidden = true;
+                if (rail) rail.hidden = true;
+            };
             window.flootyWorkspaceIsCollapsed = () => workspaceUserCollapsed;
             if (workspaceUserCollapsed) setOpen(false, false);
             // Apply the active session's declared layout. A compound/child
@@ -8845,7 +9017,7 @@
                 if (search) { search.value = ''; searchQuery = ''; }
             };
             if (rail) rail.addEventListener('click', () => setOpen(true));
-            if (closeBtn) closeBtn.addEventListener('click', () => setOpen(false));
+            if (closeBtn) closeBtn.addEventListener('click', () => window.flootyWorkspaceCloseFully && window.flootyWorkspaceCloseFully());
             if (addBtn) addBtn.addEventListener('click', () => addPath(pathInput ? pathInput.value : ''));
             if (deviceBtn && deviceMenu) {
                 deviceBtn.addEventListener('click', (ev) => {
@@ -8961,11 +9133,37 @@
                 try { localStorage.setItem('flooty.chat.collapsed', String(!open)); } catch (_) {}
             };
             window.flootyChatSetOpen = setOpen;
-            if (closeBtn) closeBtn.addEventListener('click', () => setOpen(false));
+            // x CLOSES the panel (no rail); folding is the > handle on its edge.
+            window.flootyChatCloseFully = () => {
+                panel.classList.add('closed');
+                panel.setAttribute('aria-hidden', 'true');
+                if (resizer) resizer.hidden = true;
+                rail.hidden = true;
+                try { localStorage.setItem('flooty.chat.collapsed', 'true'); } catch (_) {}
+            };
+            if (closeBtn) closeBtn.addEventListener('click', () => window.flootyChatCloseFully && window.flootyChatCloseFully());
             rail.addEventListener('click', () => setOpen(true));
             try {
                 if (localStorage.getItem('flooty.chat.collapsed') === 'true') setOpen(false);
             } catch (_) {}
+        })();
+
+        // Status-bar reopen toggles for fully-closed chat/workspace panels.
+        (function installStatusPanelToggles() {
+            const chatBtn = document.getElementById('statusChatToggle');
+            const wsBtn = document.getElementById('statusWorkspaceToggle');
+            if (chatBtn) chatBtn.addEventListener('click', () => {
+                const panel = document.getElementById('thinkingPanel');
+                const open = panel && !panel.classList.contains('closed');
+                if (open) { window.flootyChatCloseFully && window.flootyChatCloseFully(); }
+                else { window.flootyChatSetOpen && window.flootyChatSetOpen(true); }
+            });
+            if (wsBtn) wsBtn.addEventListener('click', () => {
+                const panel = document.getElementById('workspacePanel');
+                const open = panel && !panel.classList.contains('closed');
+                if (open) { window.flootyWorkspaceCloseFully && window.flootyWorkspaceCloseFully(); }
+                else { window.flootyWorkspaceSetOpen && window.flootyWorkspaceSetOpen(true); }
+            });
         })();
 
         "Render the dedicated file-tree session pane from the workspace API."
