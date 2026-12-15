@@ -3677,6 +3677,7 @@
                 setTimeout(forceFitActive, 0);
                 setTimeout(forceFitActive, 120);
             }
+            try { syncPhantomLayout(); } catch (_) {}
         }
 
         (function installChatResizer() {
