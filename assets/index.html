@@ -723,25 +723,6 @@
             position: relative;   /* anchor in-pane overlays to THIS pane */
         }
         .terminal-panel.active { display: block; }
-        /* Folded parent interface: a compound/child session (editor) takes
-           the inner space; the parent terminal collapses to a thin rail. */
-        .workspace.fold-parent #terminal-container { flex: 0 0 44px; }
-        .workspace.fold-parent #terminal-container .terminal-panel { opacity: 0; }
-        .fold-parent-toggle {
-            position: absolute;
-            top: 8px;
-            left: 8px;
-            z-index: 30;
-            width: 24px;
-            height: 24px;
-            border-radius: 6px;
-            border: 1px solid rgba(255,255,255,0.14);
-            background: rgba(20,22,30,0.8);
-            color: rgba(233,240,255,0.8);
-            font-size: 13px;
-            cursor: pointer;
-        }
-        .fold-parent-toggle[hidden] { display: none; }
         /* Terminal monitor notes: top-right, whisper-transparent, non-blocking.
            They must not obscure the terminal — no heavy backdrop or shadow. */
         .term-monitor-host {
@@ -2095,10 +2076,6 @@
         .workspace.editor-sharing #typstPanel { display: flex; flex: 1 1 auto; min-width: 0; }
         .workspace.editor-sharing #pdfPanel,
         .workspace.editor-sharing #browserPanel { display: none; }
-        .workspace.editor-sharing.fold-parent #terminal-container {
-            flex: 0 0 44px;
-            min-width: 0;
-        }
         /* Generic sibling sharing for ANY session type under ANY host: the
            sibling's center panel sits beside the folded host pane while the
            chat rail and workspace stay shared. */
@@ -2115,14 +2092,30 @@
         .workspace.sibling-sharing[data-sibling-kind="world"] #terminal-container {
             display: block; flex: 0 0 clamp(240px, 30%, 420px); min-width: 220px;
         }
-        .workspace.sibling-sharing.fold-host #terminal-container {
-            flex: 0 0 44px; min-width: 0;
+        /* Sharing widths: chat/workspace give the center panes room. */
+        .workspace.sibling-sharing #thinkingPanel { width: min(300px, 26vw) !important; }
+        .workspace.sibling-sharing #workspacePanel { flex-basis: min(280px, 24vw) !important; }
+        /* Child session sits inside its parent frame: inset outline + title. */
+        .workspace.sibling-sharing #typstPanel,
+        .workspace.sibling-sharing #browserPanel,
+        .workspace.sibling-sharing #pdfPanel,
+        .workspace.sibling-sharing #worldPanel {
+            margin: 30px 6px 6px;
+            border: 1px solid rgba(177,140,255,0.28);
+            border-radius: 8px;
         }
-        .workspace.sibling-sharing.fold-host[data-host-kind="editor"] #typstPanel,
-        .workspace.sibling-sharing.fold-host[data-host-kind="browser"] #browserPanel,
-        .workspace.sibling-sharing.fold-host[data-host-kind="pdf"] #pdfPanel,
-        .workspace.sibling-sharing.fold-host[data-host-kind="world"] #worldPanel {
-            flex: 0 0 44px; min-width: 0; opacity: 0.35;
+        .workspace.sibling-sharing #typstPanel::before,
+        .workspace.sibling-sharing #browserPanel::before,
+        .workspace.sibling-sharing #pdfPanel::before,
+        .workspace.sibling-sharing #worldPanel::before {
+            content: 'CHILD SESSION';
+            position: absolute;
+            top: -20px;
+            left: 10px;
+            font: 700 10px Menlo, Consolas, monospace;
+            letter-spacing: 0.18em;
+            color: rgba(177,140,255,0.75);
+            pointer-events: none;
         }
 
         .world-panel {
@@ -5345,8 +5338,7 @@
             const sk = siblingKindOf(info);
             if (sk === 'editor' || sk === 'typst') ws.classList.add('editor-sharing');
             else ws.classList.remove('editor-sharing');
-            if (fold) ws.classList.add('fold-host', 'fold-parent');
-            else ws.classList.remove('fold-host', 'fold-parent');
+            ws.classList.remove('fold-host', 'fold-parent');
             if (host.kind === 'terminal' && host.paneId) {
                 activeTerminalId = host.paneId;
                 document.querySelectorAll('.terminal-panel').forEach(pp => pp.classList.remove('active'));
@@ -5430,11 +5422,9 @@
                 if (!dragging) return;
                 const wsEl = document.querySelector('.workspace');
                 const bodyW = wsEl ? wsEl.getBoundingClientRect().width : window.innerWidth;
-                const w = Math.max(44, Math.min(Math.round(bodyW * 0.65), Math.round(startW + (e.clientX - startX))));
+                const w = Math.max(120, Math.min(Math.round(bodyW * 0.65), Math.round(startW + (e.clientX - startX))));
                 hostEl.style.flex = '0 0 ' + w + 'px';
                 hostEl.style.minWidth = '0';
-                wsEl && wsEl.classList.toggle('fold-parent', w <= 48);
-                wsEl && wsEl.classList.toggle('fold-host', w <= 48);
             });
             const end = () => { dragging = false; grip.classList.remove('dragging'); };
             grip.addEventListener('pointerup', end);
@@ -8879,8 +8869,7 @@
                 const kind = String(state.layout || state.kind || 'terminal');
                 if (root.dataset.layout !== kind) {
                     root.dataset.layout = kind;
-                    if (kind === 'editor') root.classList.add('fold-parent');
-                    else if (!root.classList.contains('editor-sharing') && !root.classList.contains('sibling-sharing')) root.classList.remove('fold-parent');
+                    root.classList.remove('fold-parent');
                 }
             }
             const applyLayout = state => {
