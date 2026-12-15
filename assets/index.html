@@ -1051,6 +1051,25 @@
             outline-offset: -2px;
         }
         .workspace-rail-toggle[hidden] { display: none; }
+        .right-fold-rail {
+            flex: none;
+            width: 30px;
+            display: flex;
+            flex-direction: column;
+            border-left: 1px solid rgba(255,255,255,0.1);
+        }
+        .right-fold-rail[hidden] { display: none; }
+        .right-fold-rail > button {
+            flex: 1 1 auto;
+            width: 100%;
+            border: none;
+            border-top: 1px solid rgba(255,255,255,0.12);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .right-fold-rail > button:first-child { border-top: none; }
+        .right-fold-rail > #workspaceRailToggle { flex: 1.15 1 auto; }
         .chat-rail-toggle { flex: none; width: 30px; border: none; border-left: 1px solid rgba(255, 255, 255, 0.1); background: transparent; color: rgba(255, 255, 255, 0.4); font-size: 10px; font-weight: 700; letter-spacing: 0.18em; writing-mode: vertical-rl; text-orientation: mixed; cursor: pointer; transition: color 0.2s ease, background 0.2s ease; }
         .chat-rail-toggle:hover { color: rgba(255, 255, 255, 0.92); background: rgba(255, 255, 255, 0.06); }
         .chat-rail-toggle:focus-visible { outline: 1px solid rgba(255, 255, 255, 0.35); outline-offset: -2px; }
@@ -3058,8 +3077,10 @@
                         <button type="button" id="workspaceErrorClose" title="Dismiss">×</button>
                     </div>
                 </aside>
-                <button type="button" id="chatRailToggle" class="chat-rail-toggle" hidden title="Open chat">CHAT</button>
-                <button type="button" id="workspaceRailToggle" class="workspace-rail-toggle" hidden title="Open workspace">WORKSPACE</button>
+                <div id="rightFoldRail" class="right-fold-rail" hidden aria-label="Folded right panels">
+                    <button type="button" id="workspaceRailToggle" class="workspace-rail-toggle" hidden title="Open workspace">WORKSPACE</button>
+                    <button type="button" id="chatRailToggle" class="chat-rail-toggle" hidden title="Open chat">CHAT</button>
+                </div>
             </div>
         </div>
     </div>
@@ -9322,6 +9343,21 @@
             try {
                 if (localStorage.getItem('flooty.chat.collapsed') === 'true') setOpen(false);
             } catch (_) {}
+        })();
+
+        // One stacked right rail: container shows iff a segment is folded.
+        (function installRightFoldRail() {
+            const rail = document.getElementById('rightFoldRail');
+            const wsToggle = document.getElementById('workspaceRailToggle');
+            const chatToggle = document.getElementById('chatRailToggle');
+            if (!rail) return;
+            const sync = () => {
+                rail.hidden = !((wsToggle && !wsToggle.hidden) || (chatToggle && !chatToggle.hidden));
+            };
+            [wsToggle, chatToggle].forEach(t => {
+                if (t) new MutationObserver(sync).observe(t, { attributes: true, attributeFilter: ['hidden'] });
+            });
+            sync();
         })();
 
         // Status-bar reopen toggles for fully-closed chat/workspace panels.
