@@ -3709,7 +3709,7 @@
             const clamp = w => Math.max(180, Math.min(560, Math.round(w)));
             try {
                 const saved = parseInt(localStorage.getItem(KEY) || '0', 10);
-                if (saved > 0) ws.style.width = clamp(saved) + 'px';
+                if (saved > 0) { ws.style.setProperty('flex-basis', clamp(saved) + 'px', 'important'); ws.style.width = clamp(saved) + 'px'; }
             } catch (err) {}
             let dragging = false, startX = 0, startW = 0;
             grip.addEventListener('pointerdown', (e) => {
@@ -3723,7 +3723,9 @@
             grip.addEventListener('pointermove', (e) => {
                 if (!dragging) return;
                 // dragging left grows the panel (it is on the right)
-                ws.style.width = clamp(startW + (startX - e.clientX)) + 'px';
+                const nw = clamp(startW + (startX - e.clientX));
+                ws.style.setProperty('flex-basis', nw + 'px', 'important');
+                ws.style.width = nw + 'px';
             });
             const stop = (e) => {
                 if (!dragging) return;
@@ -3735,6 +3737,7 @@
             grip.addEventListener('pointerup', stop);
             grip.addEventListener('pointercancel', stop);
             grip.addEventListener('dblclick', () => {
+                ws.style.setProperty('flex-basis', '330px', 'important');
                 ws.style.width = '330px';
                 try { localStorage.removeItem(KEY); } catch (err) {}
             });
@@ -5282,6 +5285,7 @@
                 el && el.classList.add('active');
             }
             installSiblingResizer(hostPanelElement(host));
+            syncSiblingResizerVisibility();
         }
         function clearSiblingSharing() {
             const grip = document.getElementById('siblingResizer');
@@ -5378,6 +5382,18 @@
             { kind: 'filetree', sel: '#fileTreePanel', glyph: '☰', label: 'File tree' },
         ];
         const foldedPanes = new Set();
+        function syncSiblingResizerVisibility() {
+            const grip = document.getElementById('siblingResizer');
+            if (!grip) return;
+            const ws = document.querySelector('.workspace');
+            const sel = { editor: '#typstPanel', typst: '#typstPanel', browser: '#browserPanel',
+                          pdf: '#pdfPanel', world: '#worldPanel', filetree: '#fileTreePanel' }[ws ? ws.dataset.siblingKind : ''];
+            const panel = sel ? document.querySelector(sel) : null;
+            const visible = !!(panel && panel.offsetParent !== null &&
+                getComputedStyle(panel).display !== 'none' &&
+                panel.getBoundingClientRect().width > 50);
+            grip.style.display = visible ? '' : 'none';
+        }
         function syncPhantomLayout() {
             const el = document.getElementById('phantomLayout');
             if (!el) return;
@@ -5492,6 +5508,7 @@
                 }
             }
             syncPhantomLayout();
+            syncSiblingResizerVisibility();
         }
         function setPaneFolded(kind, folded) {
             const ws = document.querySelector('.workspace');
