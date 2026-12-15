@@ -6018,10 +6018,24 @@
         // streams thinking tokens one at a time; rendering the full transcript
         // per token blocked the key handler and the xterm itself.
         let chatRenderQueued = false;
+        // rAF never fires while the window is hidden/occluded: scheduled
+        // chat paints starve, then burst late (truncated thinking, delayed
+        // final tokens). Fall back to a timer while hidden, flush on
+        // becoming visible again.
+        function nextFrame(fn) {
+            if (document.visibilityState === 'hidden') window.setTimeout(fn, 16);
+            else window.requestAnimationFrame(fn);
+        }
+        document.addEventListener('visibilitychange', function () {
+            if (document.visibilityState === 'visible' && chatRenderQueued) {
+                chatRenderQueued = false;
+                renderActiveAgentChat();
+            }
+        });
         function scheduleChatRender() {
             if (chatRenderQueued) return;
             chatRenderQueued = true;
-            window.requestAnimationFrame(function () {
+            nextFrame(function () {
                 chatRenderQueued = false;
                 renderActiveAgentChat();
             });
@@ -6079,7 +6093,7 @@
                     for (let i = rb.index; i < end; i++) rb.el.appendChild(chatMessageNode(rb.chat[i]));
                     rb.index = end;
                     if (rb.index < rb.chat.length) {
-                        requestAnimationFrame(() => { if (chatRebuild === rb) renderActiveAgentChatIn(el); });
+                        nextFrame(() => { if (chatRebuild === rb) renderActiveAgentChatIn(el); });
                         return;
                     }
                     chatRebuild = null;
@@ -10034,6 +10048,10 @@
             openSessionChooser('split', e.shiftKey ? 'horizontal' : 'vertical');
         }, true);
 
+        // CAPTURE phase (like Alt+D above): CodeMirror/xterm consume these
+        // combos at the target, so a bubble listener on document never sees
+        // them while an editor is focused — and the assist box owns the
+        // caret most of the time, which made the dial unreachable.
         document.addEventListener('keydown', (e) => {
             // Ctrl+, / Cmd+,: toggle the settings pane.
             if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key === ',') {
@@ -10044,16 +10062,19 @@
             // (virtual parent = first terminal when none exists yet).
             if (e.ctrlKey && e.shiftKey && (e.key === 'T' || e.key === 't')) {
                 e.preventDefault();
+                e.stopPropagation();
                 openSessionChooser('sibling');
             }
             // Ctrl+Shift+R remains the NEW ROOT chooser.
             if (e.ctrlKey && e.shiftKey && (e.key === 'R' || e.key === 'r')) {
                 e.preventDefault();
+                e.stopPropagation();
                 openSessionChooser('root');
             }
             // Ctrl+Shift+O: session tree map (no permanent top tabs).
             if (e.ctrlKey && e.shiftKey && (e.key === 'O' || e.key === 'o')) {
                 e.preventDefault();
+                e.stopPropagation();
                 toggleTreeMap();
             }
 
@@ -10062,10 +10083,11 @@
             if (e.ctrlKey && e.shiftKey &&
                 (e.key === 'W' || e.key === 'w' || e.code === 'KeyW')) {
                 e.preventDefault();
+                e.stopPropagation();
                 closeActiveSession();
             }
 
-        });
+        }, true);
     </script>
 
     <script type="module">
