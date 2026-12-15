@@ -1852,6 +1852,9 @@
             background: rgba(16,18,24,0.55);
         }
         .sibling-fold-rail[hidden] { display: none; }
+        /* Folded sibling tabs share the MAIN left rail (no second column). */
+        #siblingFoldRail { display: none !important; }
+        .sibling-fold-sep { width: 22px; height: 1px; margin: 6px auto; background: rgba(255,255,255,0.18); flex: none; }
         .sibling-fold-tab {
             width: 26px; height: 26px;
             border-radius: 6px;
@@ -4440,6 +4443,7 @@
         function renderTabRail() {
             renderRootRail();
             renderChildStrips();
+            try { syncSiblingFoldRail(); } catch (_) {}
             return undefined;
         }
 
@@ -5394,19 +5398,23 @@
             }
         }
         function syncSiblingFoldRail() {
-            const rail = document.getElementById('siblingFoldRail');
+            const rail = document.getElementById('terminal-tabs');
             if (!rail) return;
-            rail.hidden = foldedPanes.size === 0;
-            rail.textContent = '';
-            for (const d of FOLDABLE_CENTER_PANES) {
-                if (!foldedPanes.has(d.kind)) continue;
-                const b = document.createElement('button');
-                b.type = 'button';
-                b.className = 'sibling-fold-tab';
-                b.textContent = d.glyph;
-                b.title = d.label + ' — click to unfold';
-                b.addEventListener('click', () => unfoldPaneExclusive(d.kind));
-                rail.appendChild(b);
+            rail.querySelectorAll('.sibling-fold-tab, .sibling-fold-sep').forEach(e => e.remove());
+            if (foldedPanes.size) {
+                const sep = document.createElement('div');
+                sep.className = 'sibling-fold-sep';
+                rail.appendChild(sep);
+                for (const d of FOLDABLE_CENTER_PANES) {
+                    if (!foldedPanes.has(d.kind)) continue;
+                    const b = document.createElement('button');
+                    b.type = 'button';
+                    b.className = 'sibling-fold-tab';
+                    b.textContent = d.glyph;
+                    b.title = d.label + ' — click to unfold';
+                    b.addEventListener('click', () => unfoldPaneExclusive(d.kind));
+                    rail.appendChild(b);
+                }
             }
             syncPhantomLayout();
         }
