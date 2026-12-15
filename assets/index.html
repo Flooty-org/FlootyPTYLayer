@@ -4049,6 +4049,8 @@
             document.getElementById('terminal-container').appendChild(panel);
 
             term.open(panel);
+            panel.addEventListener('pointerdown', () => noteTerminalPaneFocus(terminalId));
+            panel.addEventListener('focusin', () => noteTerminalPaneFocus(terminalId));
             installTerminalModelFab(panel, terminalId);
 
             const fitAddon = new FitAddon.FitAddon();
@@ -4177,6 +4179,8 @@
             panel.id = terminalId;
             document.getElementById('terminal-container').appendChild(panel);
             term.open(panel);
+            panel.addEventListener('pointerdown', () => noteTerminalPaneFocus(terminalId));
+            panel.addEventListener('focusin', () => noteTerminalPaneFocus(terminalId));
             const fitAddon = new FitAddon.FitAddon();
             term.loadAddon(fitAddon);
             // GPU renderer (WebGL2) — same path as createTerminal(), with the
@@ -5369,6 +5373,10 @@
             // (activeChatId, no browser tab) keeps its own transcript.
             if (sharedSiblingHostInfo && activeBrowserId)
                 return sharedSiblingHostInfo;
+            if (activeSplitId) {
+                const splitInfo = Object.values(terminals).find(t => t.juliaId === activeSplitId);
+                if (splitInfo) return splitInfo;
+            }
             if (activeBrowserId && browserTabs[activeBrowserId])
                 return browserTabs[activeBrowserId];
             if (activeChatId && chatTabs[activeChatId]) return chatTabs[activeChatId];
@@ -7144,8 +7152,21 @@
         // user view and the agent view), and a split child pane has its own
         // session. The backend flips THAT session's agent — not whichever
         // session happens to be the active one.
+        function noteTerminalPaneFocus(terminalId) {
+            const info = terminals[terminalId];
+            if (!info) return;
+            activeSplitId = info.splitParent ? (info.juliaId || activeSplitId) : null;
+            if (typeof renderActiveAgentChat === 'function') renderActiveAgentChat();
+            if (typeof renderActiveProgress === 'function') renderActiveProgress();
+            if (typeof renderTabRail === 'function') renderTabRail();
+        }
+
         function focusedSessionId() {
             if (sharedSiblingHostId && activeBrowserId) return String(sharedSiblingHostId || '');
+            if (activeSplitId) {
+                const splitInfo = Object.values(terminals).find(t => t.juliaId === activeSplitId);
+                if (splitInfo && splitInfo.juliaId) return String(splitInfo.juliaId);
+            }
             const info = terminals[activeTerminalId];
             return (info && info.juliaId) ? info.juliaId : '';
         }
