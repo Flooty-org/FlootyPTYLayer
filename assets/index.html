@@ -1889,6 +1889,11 @@
         /* Folded sibling tabs share the MAIN left rail (no second column). */
         #siblingFoldRail { display: none !important; }
         .sibling-fold-sep { width: 22px; height: 1px; margin: 6px auto; background: rgba(255,255,255,0.18); flex: none; }
+        /* The left rail exists only while panes are folded (expanded layout
+           has no rail, per the reference drawings). */
+        #terminal-tabs { display: none; }
+        #terminal-tabs.has-folds { display: flex; }
+        #terminal-tabs.has-folds > .root-icon { display: none; }
         .sibling-fold-seg {
             flex: 1 1 auto;
             min-height: 48px;
@@ -5566,7 +5571,7 @@
             const rail = document.getElementById('terminal-tabs');
             if (!rail) return;
             rail.querySelectorAll('.sibling-fold-tab, .sibling-fold-sep, .sibling-fold-label, .sibling-fold-seg').forEach(e => e.remove());
-            rail.classList.remove('icons-only');
+            rail.classList.toggle('has-folds', foldedPanes.size > 0);
             if (foldedPanes.size) {
                 const sep = document.createElement('div');
                 sep.className = 'sibling-fold-sep';
@@ -10847,9 +10852,9 @@
                 !['d', 'D', '∂', 'Î'].includes(e.key))) return;
             e.preventDefault();
             e.stopPropagation();
-            // Split shortcut opens the radial type chooser; the chosen session
-            // is spawned as a CHILD (terminal/SSH as a split pane).
-            openSessionChooser('split', e.shiftKey ? 'horizontal' : 'vertical');
+            // Alt+D opens the child radial (terminal/SSH as a split pane);
+            // Alt+Shift+D opens the SIBLING radial (shares this compound's space).
+            openSessionChooser(e.shiftKey ? 'sibling' : 'split', 'vertical');
         }, true);
 
         // CAPTURE phase (like Alt+D above): CodeMirror/xterm consume these
@@ -10862,12 +10867,12 @@
                 e.preventDefault();
                 toggleSettingsPanel();
             }
-            // Ctrl+Shift+T: spawn a SIBLING child of the current arena parent
-            // (virtual parent = first terminal when none exists yet).
+            // Ctrl+Shift+T: spawn a CHILD of the current session (e.g. a
+            // terminal inside the chat compound, sharing its space).
             if (e.ctrlKey && e.shiftKey && (e.key === 'T' || e.key === 't')) {
                 e.preventDefault();
-                e.stopPropagation();
-                openSessionChooser('sibling');
+<                e.stopPropagation();
+                openSessionChooser('child');
             }
             // Ctrl+Shift+R remains the NEW ROOT chooser.
             if (e.ctrlKey && e.shiftKey && (e.key === 'R' || e.key === 'r')) {
