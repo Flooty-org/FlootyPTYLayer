@@ -1027,29 +1027,46 @@ const DEFAULT_SETTINGS = Dict("blur" => 12, "gain" => 1.0, "scrim" => 0.55,
 # In-memory settings cache so flootySettingsLoad never hits disk on the UI thread.
 const SETTINGS_CACHE = Ref{Union{Nothing,Dict{String,Any}}}(nothing)
 const SETTINGS_CACHE_LOCK = ReentrantLock()
+const SETTINGS_CACHE_MTIME = Ref{Float64}(0.0)
+
+function _readSettingsFile()
+    loaded = copy(DEFAULT_SETTINGS)
+    f = SETTINGS_FILE[]
+    mt = 0.0
+    if isfile(f)
+        mt = mtime(f)
+        try
+            stored = JSON.parse(read(f, String))
+            if stored isa AbstractDict
+                for key in keys(DEFAULT_SETTINGS)
+                    haskey(stored, key) && (loaded[key] = stored[key])
+                end
+            end
+        catch err
+            @debug "settings read failed; using defaults" exception = err
+        end
+    end
+    SETTINGS_CACHE[] = loaded
+    SETTINGS_CACHE_MTIME[] = mt
+    return copy(loaded)
+end
+
+# Cache, but self-heal: if the file changed on disk (external edit, or a boot
+# race populated the cache with defaults), re-read it.
+function _settingsNow()
+    lock(SETTINGS_CACHE_LOCK) do
+        f = SETTINGS_FILE[]
+        mt = isfile(f) ? mtime(f) : 0.0
+        if SETTINGS_CACHE[] === nothing || mt != SETTINGS_CACHE_MTIME[]
+            return _readSettingsFile()
+        end
+        return copy(SETTINGS_CACHE[])
+    end
+end
 
 "Session type used for a new ROOT session (chat / terminal / editor / ...)."
 function defaultSessionType()::String
-    settings = lock(SETTINGS_CACHE_LOCK) do
-        if SETTINGS_CACHE[] === nothing
-            loaded = copy(DEFAULT_SETTINGS)
-            f = SETTINGS_FILE[]
-            if isfile(f)
-                try
-                    stored = JSON.parse(read(f, String))
-                    if stored isa AbstractDict
-                        for key in keys(DEFAULT_SETTINGS)
-                            haskey(stored, key) && (loaded[key] = stored[key])
-                        end
-                    end
-                catch err
-                    @debug "settings read failed; using defaults" exception = err
-                end
-            end
-            SETTINGS_CACHE[] = loaded
-        end
-        copy(SETTINGS_CACHE[])
-    end
+    settings = _settingsNow()
     v = get(settings, "defaultSessionType", "chat")
     return v isa AbstractString ? String(v) : "chat"
 end
@@ -1066,6 +1083,7 @@ function setDefaultSessionType!(kind::AbstractString)
     Threads.@spawn try
         mkpath(dirname(SETTINGS_FILE[]))
         write(SETTINGS_FILE[], JSON.json(settings))
+        SETTINGS_CACHE_MTIME[] = mtime(SETTINGS_FILE[])
     catch err
         @debug "settings write failed" exception = err
     end
@@ -3988,28 +4006,8 @@ function registerTerminalBindings!(wv)
 
     Webviews.bind(wv, "flootySettingsLoad") do args
         resp = try
-            # Serve from an in-memory cache; read+parse the file at most once so the
-            # UI thread never hits disk on repeated loads.
-            settings = lock(SETTINGS_CACHE_LOCK) do
-                if SETTINGS_CACHE[] === nothing
-                    f = SETTINGS_FILE[]
-                    loaded = copy(DEFAULT_SETTINGS)
-                    if isfile(f)
-                        try
-                            stored = JSON.parse(read(f, String))
-                            if stored isa Dict
-                                for key in keys(DEFAULT_SETTINGS)
-                                    haskey(stored, key) && (loaded[key] = stored[key])
-                                end
-                            end
-                        catch err
-                            @warn "flootyWebUi: could not read settings; using defaults" exception = err
-                        end
-                    end
-                    SETTINGS_CACHE[] = loaded
-                end
-                copy(SETTINGS_CACHE[])
-            end
+            # Serve from cache, re-reading the file when it changed on disk.
+            settings = _settingsNow()
             resp = Dict("success" => true, "settings" => settings)
             JSON.json(resp)
         catch err
@@ -4048,6 +4046,7 @@ function registerTerminalBindings!(wv)
             Threads.@spawn try
                 mkpath(dirname(SETTINGS_FILE[]))
                 write(SETTINGS_FILE[], JSON.json(settings))
+                SETTINGS_CACHE_MTIME[] = mtime(SETTINGS_FILE[])
             catch err
                 @error "flootyWebUi: flootySettingsSave write failed" exception = err
             end

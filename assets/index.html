@@ -10224,21 +10224,33 @@
         function bootDefaultSibling() {
             if (bootedDefaultSibling) return;
             bootedDefaultSibling = true;
-            const kind = currentSettings.defaultSessionType;
-            if (kind === '' || kind === 'chat' || kind === undefined || kind === null) {
-                try { syncPhantomLayout(); } catch (_) {}
-                return;
-            }
-            if (Object.keys(terminals).length || Object.keys(browserTabs).length) return;
-            const parentId = CHAT_SESSION_ID || '';
-            try {
-                if (kind === 'terminal') createTerminal({ parentSession: parentId, name: 'terminal' });
-                else if (kind === 'editor') spawnEditorSession(parentId);
-                else if (kind === 'typst') spawnTypstSession(parentId);
-                else if (kind === 'filetree') spawnFileTreeSession(parentId);
-                else if (kind === 'browser') callJulia('flootyNewBrowserSession',
-                    JSON.stringify({ parent_id: parentId, url: 'about:blank', name: 'browser' }));
-            } catch (_) {}
+            const proceed = kind => {
+                // Keep page state in sync with the authoritative Julia value.
+                const rootEl = document.documentElement;
+                rootEl.dataset.defaultSession = String(kind || '');
+                rootEl.dataset.emptyContainer = (kind === '') ? '1' : '0';
+                currentSettings.defaultSessionType = kind;
+                try { syncSettingsPanel(); } catch (_) {}
+                if (kind === '' || kind === 'chat' || kind === undefined || kind === null) {
+                    try { syncPhantomLayout(); } catch (_) {}
+                    return;
+                }
+                if (Object.keys(terminals).length || Object.keys(browserTabs).length) return;
+                const parentId = CHAT_SESSION_ID || '';
+                try {
+                    if (kind === 'terminal') createTerminal({ parentSession: parentId, name: 'terminal' });
+                    else if (kind === 'editor') spawnEditorSession(parentId);
+                    else if (kind === 'typst') spawnTypstSession(parentId);
+                    else if (kind === 'filetree') spawnFileTreeSession(parentId);
+                    else if (kind === 'browser') callJulia('flootyNewBrowserSession',
+                        JSON.stringify({ parent_id: parentId, url: 'about:blank', name: 'browser' }));
+                } catch (_) {}
+            };
+            // Confirm against Julia (the settings load above can race binding
+            // registration and fall back to JS defaults).
+            callJulia('flootyDefaultSessionType', '{}')
+                .then(r => proceed(r && r.success ? String(r.kind) : (currentSettings.defaultSessionType || 'chat')))
+                .catch(() => proceed(currentSettings.defaultSessionType || 'chat'));
         }
 
         function loadUiSettings() {
