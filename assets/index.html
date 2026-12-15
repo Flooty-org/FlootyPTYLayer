@@ -5368,11 +5368,15 @@
             const sharing = ws && ws.classList.contains('sibling-sharing');
             if (sharing) {
                 for (const d of FOLDABLE_CENTER_PANES) {
-                    if (d.kind !== kind && d.kind !== 'filetree' && !foldedPanes.has(d.kind))
-                        setPaneFolded(d.kind, true);
+                    if (d.kind === kind || d.kind === 'filetree' || foldedPanes.has(d.kind)) continue;
+                    const el = document.querySelector(d.sel);
+                    const visible = el && el.offsetParent !== null &&
+                        getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().width > 50;
+                    if (visible) setPaneFolded(d.kind, true);
                 }
             }
             setPaneFolded(kind, false);
+            if (kind === 'terminal' && ws) ws.classList.remove('fold-parent', 'fold-host');
             if (kind === 'terminal' && activeTerminalId) {
                 const t = terminals[activeTerminalId];
                 t && setTimeout(() => { try { t.term.focus(); } catch (_) {} }, 0);
