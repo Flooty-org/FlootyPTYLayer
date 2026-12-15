@@ -966,7 +966,12 @@ function recoverStuckContinuation!(sess::ReplSession; waitS::Real = 2.0)::Bool
     deadline = time() + Float64(waitS)
     while time() < deadline
         idle = try
-            _tailAtIdlePrompt(tailText(sess.tail); bare_gt = false)
+            stripped = _stripAnsi(tailText(sess.tail))
+            # bare_gt=false rejects any prompt ending in `>`, but julia>'s idle
+            # prompt IS `julia>` — accept it explicitly or recovery can never
+            # succeed in a Julia REPL (every send then refused as PS2).
+            _tailAtIdlePrompt(stripped; bare_gt = false) ||
+                occursin(r"(?:julia>|pkg>)\s*$", stripped)
         catch
             false
         end
@@ -981,8 +986,12 @@ end
 "A shell session showing a PS2 continuation (line ends with `>`)."
 function shellAtPS2(sess::ReplSession)::Bool
     try
-        sessionKind(sess) in (:shell, :unknown) &&
-            endswith(strip(promptSegment(sess)), ">")
+        sessionKind(sess) in (:shell, :unknown) || return false
+        seg = strip(promptSegment(sess))
+        # Known REPL idle prompts that legitimately end in `>` are not PS2
+        # (kind detection can lag while a Julia prompt is redrawn).
+        (seg == "julia>" || seg == "pkg>" || endswith(seg, ">>>")) && return false
+        return endswith(seg, ">")
     catch
         false
     end

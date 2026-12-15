@@ -3993,7 +3993,7 @@
             fab.type = 'button';
             fab.className = 'terminal-model-fab';
             fab.textContent = '◇';
-            fab.title = 'Models for this terminal: driver, monitor, decision (incl. none/off)';
+            fab.title = 'Agent model for this terminal (incl. none/off)';
             const pop = document.createElement('div');
             pop.className = 'terminal-model-pop model-bar';
             pop.hidden = true;
@@ -4001,7 +4001,7 @@
             const bar = registerModelBar(createModelBar(pop, 'term-' + terminalId, () => {
                 const info = terminals[terminalId];
                 return info ? (info.juliaId || '') : '';
-            }, true));
+            }, true, 'actor'));
             fab.addEventListener('click', event => {
                 event.stopPropagation();
                 pop.hidden = !pop.hidden;
@@ -4023,7 +4023,7 @@
                 fab.textContent = model ? '◈' : '◇';
                 fab.classList.toggle('is-off', !model);
                 fab.title = model
-                    ? ('Model: ' + model + ' — click to change or choose none/off')
+                    ? ('Model: ' + displayModelName(model) + ' — click to change or choose none/off')
                     : 'No model (off) — click to choose a model';
             }
         }
@@ -7558,6 +7558,13 @@
         // provider groupings, free-text filtering, and keyboard navigation. Each
         // instance is created by createModelPicker; the change handler owns the
         // callJulia call and the agentModels state update.
+        // Display name only: provider/peer routing ids are not essential UI.
+        function displayModelName(name) {
+            let n = String(name || '');
+            n = n.replace(/^(llamacpp|p2p|hub|ollama|ssh|sshhub|sshlama|chutes|openrouter|poolside):/, '');
+            const i = n.lastIndexOf('/');
+            return i >= 0 ? n.slice(i + 1) : n;
+        }
         function createModelPicker(opts) {
             // opts.root scopes the ids to a surface (terminal pane, chat panel);
             // without it the legacy document-wide ids are used.
@@ -7583,7 +7590,8 @@
                 return null;
             }
             function refreshButton() {
-                label.textContent = value || (opts.emptyLabel || 'empty');
+                label.textContent = value ? displayModelName(value) : (opts.emptyLabel || 'empty');
+                if (value) btn.title = String(value);
                 btn.classList.toggle('empty', !value);
                 const tag = statusOf(value);
                 dot.className = 'mp-dot ' + (tag === 'hot' ? 'hot' : tag === 'loading\u2026' ? 'loading' : tag === 'cold' ? 'cold' : '');
@@ -7595,15 +7603,23 @@
                 // of falling back to a default. Hidden while searching.
                 if (!q) out.push({ name: '', tag: null, group: '' });
                 if (groups.length) {
+                    const seenDisplay = new Set();
                     for (const g of groups) {
                         const models = g.models || [];
                         const gs = g.status || {};
                         for (const name of models) {
+                            const dk = displayModelName(name).toLowerCase();
+                            if (dk && seenDisplay.has(dk)) continue;
+                            dk && seenDisplay.add(dk);
                             if (!q || String(name).toLowerCase().includes(q)) out.push({ name, tag: gs[name] || null, group: g.name || '' });
                         }
                     }
                 } else {
+                    const seenDisplay = new Set();
                     for (const name of available) {
+                        const dk = displayModelName(name).toLowerCase();
+                        if (dk && seenDisplay.has(dk)) continue;
+                        dk && seenDisplay.add(dk);
                         if (!q || String(name).toLowerCase().includes(q)) out.push({ name, tag: null, group: '' });
                     }
                 }
@@ -7648,6 +7664,7 @@
                     listEl.appendChild(none);
                     rendered++;
                 }
+                const seenDisplay = new Set();
                 if (groups.length) {
                     outer: for (const g of groups) {
                         const gs = g.status || {};
@@ -7664,6 +7681,9 @@
                         }
                         for (const name of models) {
                             if (rendered >= RENDER_LIMIT) break outer;
+                            const dk = displayModelName(name).toLowerCase();
+                            if (dk && seenDisplay.has(dk)) continue;
+                            dk && seenDisplay.add(dk);
                             const tag = gs[name];
                             groupEl.appendChild(buildOption(name, tag));
                             rendered++;
@@ -7674,6 +7694,9 @@
                     for (const name of available) {
                         if (rendered >= RENDER_LIMIT) break;
                         if (q && !String(name).toLowerCase().includes(q)) continue;
+                        const dk = displayModelName(name).toLowerCase();
+                        if (dk && seenDisplay.has(dk)) continue;
+                        dk && seenDisplay.add(dk);
                         listEl.appendChild(buildOption(name, null));
                         rendered++;
                     }
@@ -7705,12 +7728,13 @@
                 d.className = 'mp-dot ' + (tag === 'hot' ? 'hot' : tag === 'loading\u2026' ? 'loading' : tag === 'cold' ? 'cold' : '');
                 const text = document.createElement('span');
                 text.className = 'mp-opt-label';
-                text.textContent = String(name);
+                text.textContent = displayModelName(name);
                 opt.appendChild(d);
                 opt.appendChild(text);
                 if (tag === 'hot') opt.title = 'loaded, instant';
                 else if (tag === 'loading\u2026') opt.title = 'loading now, ready soon';
                 else if (tag === 'cold') opt.title = 'cold, will load on first use';
+                opt.title = opt.title ? (opt.title + ' · ' + String(name)) : String(name);
                 opt.addEventListener('click', () => choose(name));
                 opt.addEventListener('mouseenter', () => {
                     // Do NOT rebuild the list on hover: replacing the node
@@ -7798,7 +7822,7 @@
         // A self-contained bar with driver/monitor/decision pickers scoped to
         // ONE surface (a terminal pane, the chat panel). getSessionId() returns
         // the session id the surface currently represents.
-        function createModelBar(root, prefix, getSessionId, extras = false) {
+        function createModelBar(root, prefix, getSessionId, extras = false, singleRole = null) {
             if (!root) return null;
             const id = (role, part) => prefix + '-' + role + '-' + part;
             const widget = (role, emptyLabel, title) =>
@@ -7813,10 +7837,14 @@
                     '<div class="mp-list" id="' + id(role, 'list') + '"></div>' +
                   '</div>' +
                 '</div>';
+            const roleMeta = {
+                actor: ['no driver model', 'Agent model for this surface — drives the terminal'],
+                monitor: ['no monitor model', 'Ambient monitor model for this surface'],
+                decision: ['no decision model', 'Prompt-state decision model for this surface']
+            };
+            const roles = singleRole ? [singleRole] : ['actor', 'monitor', 'decision'];
             root.innerHTML =
-                widget('actor', 'no driver model', 'Agent model for this surface — drives the terminal') +
-                widget('monitor', 'no monitor model', 'Ambient monitor model for this surface') +
-                widget('decision', 'no decision model', 'Prompt-state decision model for this surface') +
+                roles.map(r => widget(r, roleMeta[r][0], roleMeta[r][1])).join('') +
                 (extras ?
                   '<label class="models-toggle-row" title="Ambient monitors spend model calls continuously. Off = driver only.">' +
                     '<input type="checkbox" id="' + id('monitors', 'toggle') + '" checked />' +
@@ -7831,11 +7859,8 @@
                 searchId: id(role, 'search'), listId: id(role, 'list'), emptyLabel,
                 onChange: v => applyModel(role, v)
             });
-            const pickers = {
-                actor: mk('actor', 'no driver model'),
-                monitor: mk('monitor', 'no monitor model'),
-                decision: mk('decision', 'no decision model')
-            };
+            const pickers = {};
+            for (const r of roles) pickers[r] = mk(r, roleMeta[r][0]);
             function applyState(state) {
                 if (!state) return;
                 const avail = state.available || [];
