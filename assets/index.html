@@ -5422,14 +5422,17 @@
                 b.title = (e.name || e.kind) + ' — click to open';
                 const g = document.createElement('span');
                 g.className = 'phantom-glyph';
-                g.textContent = (typeof glyphOf === 'function') ? glyphOf(e) : '?';
+                const kindGlyph = { terminal: '>_', editor: '✎', typst: 'Y', browser: '◉', pdf: '▣', world: '◎', filetree: '☰', chat: 'C' };
+                g.textContent = kindGlyph[siblingKindOf(e.info || e)] ||
+                    ((typeof glyphOf === 'function') ? glyphOf(e) : '?');
                 const l = document.createElement('span');
                 l.textContent = e.name || e.kind;
                 b.appendChild(g);
                 b.appendChild(l);
                 b.addEventListener('click', () => {
+                    const k = siblingKindOf(e.info || e);
+                    if (foldedPanes.has(k)) unfoldPaneExclusive(k);
                     if (typeof activateEntry === 'function') activateEntry(e);
-                    else unfoldPaneExclusive(siblingKindOf(e.info || e));
                 });
                 el.appendChild(b);
             }
