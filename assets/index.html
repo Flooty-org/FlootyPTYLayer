@@ -1837,6 +1837,14 @@
         }
         .phantom-box:hover { border-color: rgba(177, 140, 255, 0.75); color: #fff; background: rgba(177,140,255,0.07); }
         .phantom-box .phantom-glyph { font-size: 26px; line-height: 1; }
+        .phantom-title {
+            width: 100%;
+            text-align: center;
+            font: 700 11px Menlo, Consolas, monospace;
+            letter-spacing: 0.22em;
+            color: rgba(233,240,255,0.55);
+        }
+        .phantom-box.phantom-add { border-style: solid; border-color: rgba(177,140,255,0.35); }
         /* Left fold rail: folded sibling panes live here as tabs (like the
            workspace rail, but on the left). One unfolded at a time while
            sharing; click a tab to bring that pane back. */
@@ -1855,6 +1863,26 @@
         /* Folded sibling tabs share the MAIN left rail (no second column). */
         #siblingFoldRail { display: none !important; }
         .sibling-fold-sep { width: 22px; height: 1px; margin: 6px auto; background: rgba(255,255,255,0.18); flex: none; }
+        .sibling-fold-seg {
+            flex: 1 1 auto;
+            min-height: 48px;
+            width: 100%;
+            writing-mode: vertical-rl;
+            text-orientation: mixed;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 10px;
+            font-weight: 700;
+            letter-spacing: 0.18em;
+            color: rgba(255,255,255,0.55);
+            background: transparent;
+            border: none;
+            border-top: 1px solid rgba(255,255,255,0.12);
+            cursor: pointer;
+            padding: 8px 0;
+        }
+        .sibling-fold-seg:hover { color: #fff; background: rgba(177,140,255,0.18); }
         .sibling-fold-label {
             writing-mode: vertical-rl;
             text-orientation: mixed;
@@ -5407,6 +5435,10 @@
             el.hidden = !show;
             if (!show) return;
             el.textContent = '';
+            const title = document.createElement('div');
+            title.className = 'phantom-title';
+            title.textContent = 'SIBLING SESSIONS';
+            el.appendChild(title);
             // Generic sibling map: the host surface itself plus every session
             // parented under it (any type), so folding everything shows the
             // full compound layout for navigation. Fall back to folded kinds.
@@ -5487,28 +5519,23 @@
         function syncSiblingFoldRail() {
             const rail = document.getElementById('terminal-tabs');
             if (!rail) return;
-            rail.querySelectorAll('.sibling-fold-tab, .sibling-fold-sep, .sibling-fold-label').forEach(e => e.remove());
+            rail.querySelectorAll('.sibling-fold-tab, .sibling-fold-sep, .sibling-fold-label, .sibling-fold-seg').forEach(e => e.remove());
             if (foldedPanes.size) {
                 const sep = document.createElement('div');
                 sep.className = 'sibling-fold-sep';
                 rail.appendChild(sep);
-                const lbl = document.createElement('div');
-                lbl.className = 'sibling-fold-label';
-                lbl.textContent = 'SIBLINGS';
-                rail.appendChild(lbl);
                 for (const d of FOLDABLE_CENTER_PANES) {
                     if (!foldedPanes.has(d.kind)) continue;
                     const b = document.createElement('button');
                     b.type = 'button';
-                    b.className = 'sibling-fold-tab';
-                    b.textContent = d.glyph;
+                    b.className = 'sibling-fold-seg';
+                    b.textContent = d.label.toUpperCase();
                     b.title = d.label + ' — click to unfold';
                     b.addEventListener('click', () => unfoldPaneExclusive(d.kind));
                     rail.appendChild(b);
                 }
             }
             syncPhantomLayout();
-            syncSiblingResizerVisibility();
         }
         function setPaneFolded(kind, folded) {
             const ws = document.querySelector('.workspace');
@@ -5806,7 +5833,7 @@
             if (window.pdfLayer && typeof window.pdfLayer.unmount === 'function') window.pdfLayer.unmount();
             deactivatePdfPane();
             if (sharedSibling) {
-                applySiblingSharing(hostSurface, info, hostSurface.kind === 'terminal');
+                applySiblingSharing(hostSurface, info, false);
             } else {
                 ws && ws.classList.add('typst-focus');
             }
@@ -5876,7 +5903,7 @@
             activeTerminalId = (sharedSibling && hostSurface.kind === 'terminal') ? hostSurface.paneId : null;
             activeSplitId = null;
             activeFileTreeId = id;
-            if (sharedSibling) applySiblingSharing(hostSurface, info, hostSurface.kind === 'terminal');
+            if (sharedSibling) applySiblingSharing(hostSurface, info, false);
             renderChatStreamTabs(chatInfo);
             chatRenderedFor = null;
             renderActiveAgentChat();
@@ -5940,7 +5967,7 @@
             const isPdf = String(info.url || '').includes('/viewer/');
             if (sharedSibling) {
                 activeTerminalId = hostSurface.kind === 'terminal' ? hostSurface.paneId : activeTerminalId;
-                applySiblingSharing(hostSurface, info, hostSurface.kind === 'terminal');
+                applySiblingSharing(hostSurface, info, false);
             } else {
                 ws && ws.classList.add(isPdf ? 'pdf-focus' : 'browser-focus');
             }
