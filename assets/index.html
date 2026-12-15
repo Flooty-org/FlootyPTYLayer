@@ -1873,8 +1873,7 @@
         /* The left rail exists only while panes are folded (expanded layout
            has no rail, per the reference drawings). */
         #terminal-tabs { display: none; }
-        #terminal-tabs.has-folds { display: flex; }
-        #terminal-tabs.has-folds > .root-icon { display: none; }
+        #terminal-tabs.has-folds, #terminal-tabs.has-siblings { display: flex; }
         .sibling-fold-seg {
             flex: 1 1 auto;
             min-height: 48px;
@@ -1930,6 +1929,37 @@
         .workspace.pane-folded-pdf #pdfPanel,
         .workspace.pane-folded-world #worldPanel,
         .workspace.pane-folded-filetree #fileTreePanel { display: none !important; }
+        /* Terminals fold PER PANEL ('is-folded' on the panel itself); the
+           whole container hides only when every terminal panel is folded
+           (.pane-folded-terminal above). */
+        .terminal-panel.is-folded { display: none !important; }
+        /* Child terminal nested in its parent's frame: inset outline + title.
+           Non-split: absolute inset inside the (relative) container. Split
+           arena: grid item margin (the split rules already size it auto). */
+        .terminal-container:not(.split) .terminal-panel.child-frame {
+            position: absolute;
+            top: 26px; left: 6px; right: 6px; bottom: 6px;
+            width: auto; height: auto;
+        }
+        .terminal-container.split .terminal-panel.child-frame {
+            margin: 26px 6px 6px;
+        }
+        .terminal-panel.child-frame {
+            border: 1px solid rgba(177,140,255,0.30);
+            border-radius: 8px;
+        }
+        .terminal-panel.child-frame::before {
+            content: 'CHILD SESSION';
+            position: absolute;
+            top: -19px;
+            left: 10px;
+            font: 700 10px Menlo, Consolas, monospace;
+            letter-spacing: 0.18em;
+            color: rgba(177,140,255,0.75);
+            pointer-events: none;
+            z-index: 5;
+        }
+        .terminal-panel:hover > .pane-fold-handle { opacity: 1; }
         /* Hover fold handles at the CENTER of each pane's edge. */
         .pane-fold-handle {
             position: absolute;
@@ -3865,6 +3895,46 @@
             });
         }
 
+        // ---- child vs sibling presentation (terminal) -----------------------
+        // relation: 'child' (nested in parent: panel inset-framed inside the
+        // parent frame) | 'sibling' (peer interface: panel full-frame).
+        // BOTH fold chat to the right rail when the terminal unfolds in the
+        // chat compound (spawn / entry activation); the sibling frame also
+        // lists chat on the left rail as a root icon. Split children are
+        // always inset: they nest inside the arena parent frame.
+        function isChatSessionId(sid) {
+            if (!sid) return false;
+            if (CHAT_SESSION_ID && String(sid) === String(CHAT_SESSION_ID)) return true;
+            return !!(chatTabs[sid] && String(chatTabs[sid].kind || 'chat') === 'chat');
+        }
+        function terminalIsChildOfChat(info) {
+            if (!info || !isChatSessionId(info.parentSession)) return false;
+            return String(info.relation || '') !== 'sibling';
+        }
+        function terminalIsChild(info) {
+            if (!info) return false;
+            return String(info.relation || '') === 'child' || !!info.splitParent || terminalIsChildOfChat(info);
+        }
+        function terminalChatCompound(info) {
+            if (!info) return false;
+            if (isChatSessionId(info.parentSession)) return true;
+            if (info.splitParent && terminals[info.splitParent])
+                return terminalChatCompound(terminals[info.splitParent]);
+            // Root peer of the root chat: same container frame.
+            return !info.parentSession && !!(CHAT_SESSION_ID && chatTabs[CHAT_SESSION_ID]);
+        }
+        // Unfolding a terminal in the chat compound (spawn or rail/entry
+        // activation) folds chat to the right rail — for BOTH relations;
+        // child additionally renders inset-framed, sibling full-frame.
+        function foldChatForTerminalActivation(info) {
+            if (!terminalChatCompound(info)) return;
+            try {
+                window.flootyChatSetOpen && window.flootyChatSetOpen(false);
+                // Transient fold: never persist a collapsed chat for next boot.
+                localStorage.removeItem('flooty.chat.collapsed');
+            } catch (_) {}
+        }
+
         function applySplitLayout() {
             const container = document.getElementById('terminal-container');
             if (!container) return;
@@ -3889,6 +3959,7 @@
                 if (!el) continue;
                 const isSplitPanel = !!info.splitParent && tid !== parentId;
                 el.classList.toggle('split-child', isSplitPanel);
+                el.classList.toggle('child-frame', terminalIsChild(info));
                 el.classList.remove('split-child-second');
                 el.style.gridColumn = '';
                 el.style.gridRow = '';
@@ -3946,6 +4017,7 @@
             const parentSid = (terminals[parentId] || {}).juliaId || '';
             createTerminal({ noTab: true, splitParent: parentId,
                              parentSession: parentSid,
+                             relation: opts.relation || 'child',
                              name: opts.name || ('child ' + terminalCounter++),
                              kind: opts.kind, remote: opts.remote,
                              sshCmd: opts.sshCmd });
@@ -4052,6 +4124,7 @@
             panel.addEventListener('pointerdown', () => noteTerminalPaneFocus(terminalId));
             panel.addEventListener('focusin', () => noteTerminalPaneFocus(terminalId));
             installTerminalModelFab(panel, terminalId);
+            installTerminalFoldHandle(terminalId);
 
             const fitAddon = new FitAddon.FitAddon();
             term.loadAddon(fitAddon);
@@ -4085,6 +4158,7 @@
                 sshCmd: sshCmd,
                 splitParent: opts.splitParent || null,
                 parentSession: opts.parentSession || null,
+                relation: opts.relation || '',
                 chatStream: 'agent',
                 terminalMonitorChat: [],
                 trajectoryMonitorChat: [],
@@ -4124,6 +4198,7 @@
                 }
                 createTab(terminalId, terminalName);
                 switchToTerminal(terminalId);
+                foldChatForTerminalActivation(terminals[terminalId]);
             }
 
             // xterm focus debugging: clicks on the pane must focus xterm's
@@ -4155,7 +4230,7 @@
         // which fans chunks out to EVERY tab bound to that id: adopting the
         // same session twice gives a user view AND an agent view of ONE PTY.
         // `view` is 'agent' | 'user' — a cosmetic marker for focus reporting.
-        function adoptTerminal(juliaId, name, replayText, view, parentSession) {
+        function adoptTerminal(juliaId, name, replayText, view, parentSession, relation) {
             // Duplicate-attach guard: a tab already bound to this PTY id is
             // FOCUSED instead of re-created — two tabs sharing one process
             // meant closing either killed "the other" terminal.
@@ -4181,6 +4256,7 @@
             term.open(panel);
             panel.addEventListener('pointerdown', () => noteTerminalPaneFocus(terminalId));
             panel.addEventListener('focusin', () => noteTerminalPaneFocus(terminalId));
+            installTerminalFoldHandle(terminalId);
             const fitAddon = new FitAddon.FitAddon();
             term.loadAddon(fitAddon);
             // GPU renderer (WebGL2) — same path as createTerminal(), with the
@@ -4194,6 +4270,7 @@
                 juliaId: juliaId,
                 view: view || 'agent',
                 parentSession: parentSession || null,
+                relation: relation || '',
                 kind: 'terminal',
                 chatStream: 'agent',
                 terminalMonitorChat: [],
@@ -4237,6 +4314,7 @@
             });
             createTab(terminalId, terminals[terminalId].name);
             switchToTerminal(terminalId);
+            foldChatForTerminalActivation(terminals[terminalId]);
             wireTerminalInput(terminalId);      // CRITICAL: adopted tabs must accept typing too
             reportGpuState();
             // Drain chunks that arrived for this juliaId BEFORE the tab bound
@@ -4372,16 +4450,19 @@
                     switchToTerminal(tinfo.splitParent);
                     activeSplitId = e.sid;
                     if (typeof applySplitLayout === 'function') applySplitLayout();
+                    foldChatForTerminalActivation(tinfo);
                     try { tinfo.term.focus(); } catch (_) {}
                     renderTabRail();
                     return undefined;
                 }
+                foldChatForTerminalActivation(tinfo);
                 return switchToTerminal(e.xterm);
             }
             if (e.kind === 'split') {
                 // Chat belongs to the arena PARENT (left). Selecting a sibling
                 // focuses it without moving that association.
                 switchToTerminal(e.parentTab);
+                foldChatForTerminalActivation(e.info);
                 activeSplitId = e.sid;
                 renderTabRail();
                 try { e.info.term.focus(); } catch (err) {}
@@ -5463,6 +5544,31 @@
             { kind: 'filetree', sel: '#fileTreePanel', glyph: '☰', label: 'File tree' },
         ];
         const foldedPanes = new Set();
+        // Fold keys: kind strings for singleton center panes ('editor', ...);
+        // terminals fold PER PANEL as 'terminal:<tid>' so two terminal
+        // siblings fold/unfold independently. The workspace class
+        // 'pane-folded-terminal' hides the whole container only when EVERY
+        // terminal panel is folded.
+        function terminalFoldKey(tid) { return 'terminal:' + tid; }
+        function isTerminalFoldKey(k) { return typeof k === 'string' && k.indexOf('terminal:') === 0; }
+        function foldKindOfKey(k) { return isTerminalFoldKey(k) ? 'terminal' : k; }
+        function allTerminalPanelsFolded() {
+            const tids = Object.keys(terminals);
+            return tids.length > 0 && tids.every(t => foldedPanes.has(terminalFoldKey(t)));
+        }
+        function visibleEl(el) {
+            return !!(el && el.offsetParent !== null &&
+                getComputedStyle(el).display !== 'none' &&
+                el.getBoundingClientRect().width > 50);
+        }
+        function terminalCenterVisible() {
+            const c = document.getElementById('terminal-container');
+            if (!c || !visibleEl(c)) return false;
+            return Object.keys(terminals).some(tid => {
+                const el = document.getElementById(tid);
+                return el && !foldedPanes.has(terminalFoldKey(tid)) && visibleEl(el);
+            });
+        }
         function syncSiblingResizerVisibility() {
             const grip = document.getElementById('siblingResizer');
             if (!grip) return;
@@ -5478,16 +5584,15 @@
         function syncPhantomLayout() {
             const el = document.getElementById('phantomLayout');
             if (!el) return;
-            const anyCenterVisible = FOLDABLE_CENTER_PANES.some(d => {
+            const anyCenterVisible = terminalCenterVisible() || FOLDABLE_CENTER_PANES.some(d => {
+                if (d.kind === 'terminal') return false; // per-panel check above
                 const panel = document.querySelector(d.sel);
-                return panel && panel.offsetParent !== null &&
-                    getComputedStyle(panel).display !== 'none' &&
-                    panel.getBoundingClientRect().width > 50;
+                return visibleEl(panel);
             });
             const emptyContainer = document.documentElement.dataset.emptyContainer === '1';
             const show = !anyCenterVisible && (foldedPanes.size > 0 || emptyContainer);
             el.hidden = !show;
-            if (!show) return;
+            if (!show) { el.textContent = ''; return; }
             el.textContent = '';
             const title = document.createElement('div');
             title.className = 'phantom-title';
@@ -5531,12 +5636,36 @@
                 b.appendChild(l);
                 b.addEventListener('click', () => {
                     const k = siblingKindOf(e.info || e);
-                    if (foldedPanes.has(k)) unfoldPaneExclusive(k);
+                    const fk = (k === 'terminal' && e.xterm) ? terminalFoldKey(e.xterm) : k;
+                    if (foldedPanes.has(fk)) unfoldPaneExclusive(fk);
                     if (typeof activateEntry === 'function') activateEntry(e);
                 });
                 el.appendChild(b);
             }
+            const coveredTids = new Set(boxes.filter(e => e.xterm).map(e => e.xterm));
             for (const d of FOLDABLE_CENTER_PANES) {
+                if (d.kind === 'terminal') {
+                    for (const fk of foldedPanes) {
+                        if (!isTerminalFoldKey(fk)) continue;
+                        const tid = fk.slice('terminal:'.length);
+                        if (coveredTids.has(tid)) continue;
+                        const tinfo = terminals[tid];
+                        const b = document.createElement('button');
+                        b.type = 'button';
+                        b.className = 'phantom-box';
+                        b.title = ((tinfo && tinfo.name) || 'Terminal') + ' — click to unfold';
+                        const g = document.createElement('span');
+                        g.className = 'phantom-glyph';
+                        g.innerHTML = paneIcon('terminal');
+                        const l = document.createElement('span');
+                        l.textContent = (tinfo && tinfo.name) || 'Terminal';
+                        b.appendChild(g);
+                        b.appendChild(l);
+                        b.addEventListener('click', () => unfoldPaneExclusive(fk));
+                        el.appendChild(b);
+                    }
+                    continue;
+                }
                 if (!foldedPanes.has(d.kind) || coveredKinds.has(d.kind)) continue;
                 const b = document.createElement('button');
                 b.type = 'button';
@@ -5572,64 +5701,148 @@
             const rail = document.getElementById('terminal-tabs');
             if (!rail) return;
             rail.querySelectorAll('.sibling-fold-tab, .sibling-fold-sep, .sibling-fold-label, .sibling-fold-seg').forEach(e => e.remove());
-            rail.classList.toggle('has-folds', foldedPanes.size > 0);
-            if (foldedPanes.size) {
+            const hasFolds = foldedPanes.size > 0;
+            // Sibling roots (e.g. root chat + a root terminal sibling) stay
+            // navigable on the rail even when nothing is folded: the chat
+            // sibling must be visible here, not only while panes fold away.
+            let hasSiblings = false;
+            try {
+                const all = tabEntries();
+                const sids = new Set(all.map(e => e.sid).filter(Boolean));
+                hasSiblings = all.filter(e => !e.parent || !sids.has(e.parent)).length >= 2;
+            } catch (_) {}
+            rail.classList.toggle('has-folds', hasFolds);
+            rail.classList.toggle('has-siblings', hasSiblings);
+            if (hasFolds) {
                 const sep = document.createElement('div');
                 sep.className = 'sibling-fold-sep';
                 rail.appendChild(sep);
-                for (const d of FOLDABLE_CENTER_PANES) {
-                    if (!foldedPanes.has(d.kind)) continue;
+                const addSeg = (label, title, onClick) => {
                     const b = document.createElement('button');
                     b.type = 'button';
                     b.className = 'sibling-fold-seg';
                     const lb = document.createElement('span');
                     lb.className = 'fold-seg-label';
-                    lb.textContent = d.label.toUpperCase();
+                    lb.textContent = label;
                     b.appendChild(lb);
-                    b.title = d.label + ' — click to unfold';
-                    b.addEventListener('click', () => unfoldPaneExclusive(d.kind));
+                    b.title = title;
+                    b.addEventListener('click', onClick);
                     rail.appendChild(b);
+                };
+                for (const d of FOLDABLE_CENTER_PANES) {
+                    if (d.kind === 'terminal') {
+                        for (const fk of foldedPanes) {
+                            if (!isTerminalFoldKey(fk)) continue;
+                            const tid = fk.slice('terminal:'.length);
+                            const tinfo = terminals[tid];
+                            addSeg('TERMINAL',
+                                   ((tinfo && tinfo.name) || 'Terminal') + ' — click to unfold',
+                                   () => unfoldPaneExclusive(fk));
+                        }
+                        continue;
+                    }
+                    if (!foldedPanes.has(d.kind)) continue;
+                    addSeg(d.label.toUpperCase(), d.label + ' — click to unfold',
+                           () => unfoldPaneExclusive(d.kind));
                 }
             }
             syncPhantomLayout();
         }
-        function setPaneFolded(kind, folded) {
+        function setPaneFolded(key, folded) {
             const ws = document.querySelector('.workspace');
+            if (isTerminalFoldKey(key)) {
+                const tid = key.slice('terminal:'.length);
+                const wasAllFolded = allTerminalPanelsFolded();
+                if (folded) foldedPanes.add(key); else foldedPanes.delete(key);
+                const panel = document.getElementById(tid);
+                panel && panel.classList.toggle('is-folded', !!folded);
+                ws && ws.classList.toggle('pane-folded-terminal', allTerminalPanelsFolded());
+                if (!folded) {
+                    const c = document.getElementById('terminal-container');
+                    if (wasAllFolded && c && siblingHostEl === c) restoreSiblingHostFlex();
+                    const t = terminals[tid];
+                    t && setTimeout(() => { try { t.fitAddon.fit(); } catch (_) {} }, 0);
+                }
+                syncSiblingFoldRail();
+                return;
+            }
+            const kind = key;
             if (folded) foldedPanes.add(kind); else foldedPanes.delete(kind);
             ws && ws.classList.toggle('pane-folded-' + kind, folded);
-            if (!folded && kind === 'terminal') {
-                const c = document.getElementById('terminal-container');
-                if (c && siblingHostEl === c) restoreSiblingHostFlex();
-                const t = terminals[activeTerminalId];
-                t && setTimeout(() => { try { t.fitAddon.fit(); } catch (_) {} }, 0);
-            }
             if (!folded && kind === 'editor') {
                 const tp = document.getElementById('typstPanel');
                 if (tp) tp.hidden = false;
             }
             syncSiblingFoldRail();
         }
-        function unfoldPaneExclusive(kind) {
+        function unfoldPaneExclusive(key) {
             const ws = document.querySelector('.workspace');
             const sharing = ws && ws.classList.contains('sibling-sharing');
+            const kind = foldKindOfKey(key);
             if (sharing) {
                 for (const d of FOLDABLE_CENTER_PANES) {
+                    if (d.kind === 'terminal') {
+                        if (!isTerminalFoldKey(key)) {
+                            for (const tid of Object.keys(terminals))
+                                if (visibleEl(document.getElementById(tid)))
+                                    setPaneFolded(terminalFoldKey(tid), true);
+                        } else {
+                            const keep = key.slice('terminal:'.length);
+                            for (const tid of Object.keys(terminals))
+                                if (tid !== keep && !foldedPanes.has(terminalFoldKey(tid)) &&
+                                    visibleEl(document.getElementById(tid)))
+                                    setPaneFolded(terminalFoldKey(tid), true);
+                        }
+                        continue;
+                    }
                     if (d.kind === kind || d.kind === 'filetree' || foldedPanes.has(d.kind)) continue;
                     const el = document.querySelector(d.sel);
-                    const visible = el && el.offsetParent !== null &&
-                        getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().width > 50;
-                    if (visible) setPaneFolded(d.kind, true);
+                    if (visibleEl(el)) setPaneFolded(d.kind, true);
                 }
             }
-            setPaneFolded(kind, false);
+            // A split-child terminal must re-enter its parent's arena layout
+            // (applySplitLayout owns its inline display) before unfolding.
+            if (isTerminalFoldKey(key)) {
+                const tid = key.slice('terminal:'.length);
+                const tinfo = terminals[tid];
+                if (tinfo && tinfo.splitParent && typeof switchToTerminal === 'function') {
+                    switchToTerminal(tinfo.splitParent);
+                    activeSplitId = tinfo.juliaId || activeSplitId;
+                    if (typeof applySplitLayout === 'function') applySplitLayout();
+                } else if (tinfo && typeof switchToTerminal === 'function') {
+                    // A non-split panel only displays when ACTIVE; unfold must
+                    // activate it (switchToTerminal also applies child/sibling
+                    // chat presentation for this terminal).
+                    switchToTerminal(tid);
+                }
+            }
+            setPaneFolded(key, false);
             if (kind === 'terminal' && ws) ws.classList.remove('fold-parent', 'fold-host');
-            if (kind === 'terminal' && activeTerminalId) {
+            if (isTerminalFoldKey(key)) {
+                const tid = key.slice('terminal:'.length);
+                const t = terminals[tid];
+                t && setTimeout(() => { try { t.term.focus(); } catch (_) {} }, 0);
+            } else if (kind === 'terminal' && activeTerminalId) {
                 const t = terminals[activeTerminalId];
                 t && setTimeout(() => { try { t.term.focus(); } catch (_) {} }, 0);
             }
         }
+        function installTerminalFoldHandle(tid) {
+            const panel = document.getElementById(tid);
+            if (!panel || panel.querySelector(':scope > .pane-fold-handle[data-pane-kind="terminal"]')) return;
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'pane-fold-handle';
+            b.dataset.paneKind = 'terminal';
+            b.dataset.paneTid = tid;
+            b.textContent = '‹';
+            b.title = 'Fold this terminal to the left rail';
+            b.addEventListener('click', e => { e.stopPropagation(); setPaneFolded(terminalFoldKey(tid), true); });
+            panel.appendChild(b);
+        }
         function installPaneFoldHandles() {
             for (const d of FOLDABLE_CENTER_PANES) {
+                if (d.kind === 'terminal') continue; // terminals fold per panel (installTerminalFoldHandle)
                 const el = document.querySelector(d.sel);
                 if (!el || el.querySelector(':scope > .pane-fold-handle[data-pane-kind="' + d.kind + '"]')) continue;
                 const b = document.createElement('button');
@@ -5663,6 +5876,7 @@
                 b.addEventListener('click', e => { e.stopPropagation(); window.flootyWorkspaceSetOpen && window.flootyWorkspaceSetOpen(false); });
                 wsPanel.appendChild(b);
             }
+            for (const tid of Object.keys(terminals)) installTerminalFoldHandle(tid);
         }
 
         installPaneFoldHandles();
@@ -5800,6 +6014,11 @@
             }
             activeChatId = id;
             activeBrowserId = null;
+            if (CHAT_SESSION_ID && String(id) === String(CHAT_SESSION_ID)) {
+                // Root chat always reopens its panel (a child terminal may
+                // have folded it to the right rail).
+                try { window.flootyChatSetOpen && window.flootyChatSetOpen(true); } catch (_) {}
+            }
             activeTerminalId = (sharedSibling && hostSurface.kind === 'terminal') ? hostSurface.paneId : null;
             activeSplitId = null;
             const ws = document.querySelector('.workspace');
@@ -10285,7 +10504,7 @@
                 if (Object.keys(terminals).length || Object.keys(browserTabs).length) return;
                 const parentId = CHAT_SESSION_ID || '';
                 try {
-                    if (kind === 'terminal') createTerminal({ parentSession: parentId, name: 'terminal' });
+                    if (kind === 'terminal') createTerminal({ parentSession: parentId, relation: 'sibling', name: 'terminal' });
                     else if (kind === 'editor') spawnEditorSession(parentId);
                     else if (kind === 'typst') spawnTypstSession(parentId);
                     else if (kind === 'filetree') spawnFileTreeSession(parentId);
@@ -10651,13 +10870,14 @@
             const rootSpawn = function () {
                 if (kind === 'terminal') {
                     createTerminal(Object.assign({}, opts,
-                        { name: opts.name || ('session ' + terminalCounter++) }));
+                        { relation: 'sibling',
+                          name: opts.name || ('session ' + terminalCounter++) }));
                 } else if (kind === 'ssh') {
                     // The caller may already have prompted (sibling radial).
                     if (opts.remote && String(opts.remote).trim()) {
                         const target = String(opts.remote).trim();
                         createTerminal(Object.assign({}, opts,
-                            { name: opts.name || ('ssh ' + target), kind: 'ssh',
+                            { name: opts.name || ('ssh ' + target), kind: 'ssh', relation: 'sibling',
                               remote: target, sshCmd: opts.sshCmd || ('ssh ' + target) }));
                     } else {
                         flootyPrompt('SSH target (user@host)', 'user@host', sshTargetHistory()[0] || '', sshTargetHistory())
@@ -10755,10 +10975,10 @@
             if (parentTab) {
                 switchToTerminal(parentTab);
                 splitTerminal('vertical', Object.assign({}, opts,
-                    { parentId: parentTab }));
+                    { parentId: parentTab, relation: 'sibling' }));
             } else {
                 createTerminal(Object.assign({}, opts,
-                    { parentSession: parent,
+                    { parentSession: parent, relation: 'sibling',
                       name: opts.name || ('session ' + terminalCounter++) }));
             }
         }
@@ -10830,7 +11050,7 @@
                                              sshCmd: 'ssh ' + target });
                         });
                 } else if (kind === 'terminal') {
-                    createTerminal({ name: 'terminal' });
+                    createTerminal({ name: 'terminal', relation: 'sibling' });
                 } else if (kind === 'chat') {
                     callJulia('flootyNewRootChat',
                               JSON.stringify({ name: 'Chat' })).catch(function () {});
@@ -10862,13 +11082,13 @@
                 flootyPrompt('SSH target (user@host)', 'user@host', sshTargetHistory()[0] || '', sshTargetHistory())
                     .then(function (target) {
                         if (!target) return;
-                        createTerminal({ parentSession: parentSid,
+                        createTerminal({ parentSession: parentSid, relation: 'child',
                                          name: 'ssh ' + target,
                                          kind: 'ssh', remote: target,
                                          sshCmd: 'ssh ' + target });
                     });
             } else if (kind === 'terminal') {
-                createTerminal({ parentSession: parentSid,
+                createTerminal({ parentSession: parentSid, relation: 'child',
                                  name: 'child ' + terminalCounter++ });
             } else if (kind === 'split') {
                 if (activeChatId && activeTerminalId) switchToTerminal(activeTerminalId);

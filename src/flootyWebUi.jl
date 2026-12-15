@@ -685,14 +685,16 @@ function attachSessionTerminalToWindow(wv, id::AbstractString,
                                        name::AbstractString = "julia";
                                        replayText::AbstractString = "",
                                        view::AbstractString = "user",
-                                       parent_session::AbstractString = "")
+                                       parent_session::AbstractString = "",
+                                       relation::AbstractString = "")
     wv === nothing && return nothing
     script = "if (typeof adoptTerminal === 'function') { " *
              "adoptTerminal(\"" * escapeJsString(String(id)) * "\", \"" *
              escapeJsString(String(name)) * "\", \"" *
              escapeJsString(String(replayText)) * "\", \"" *
              escapeJsString(String(view)) * "\", \"" *
-             escapeJsString(String(parent_session)) * "\"); } " *
+             escapeJsString(String(parent_session)) * "\", \"" *
+             escapeJsString(String(relation)) * "\"); } " *
              "else { window.flootyDebug && " *
              "window.flootyDebug('adoptTerminal MISSING on page'); }"
     # The window's script may not be running yet (a session adopted while the UI
@@ -2346,7 +2348,8 @@ end
 
 """Adopt + immediately push the (scrubbed) replay to a live window."""
 function adoptSessionTerminal!(sess; name::AbstractString = "julia",
-                               parent_session::AbstractString = "")::String
+                               parent_session::AbstractString = "",
+                               relation::AbstractString = "")::String
     id, _entry = registerAdoptedSession!(sess; name = String(name))
     # SCRUBBED history goes to the window (no tofu boxes).
     wv0 = terminalUiWebview[]
@@ -2355,7 +2358,8 @@ function adoptSessionTerminal!(sess; name::AbstractString = "julia",
         raw = length(hist) > 4000 ? last(hist, 4000) : hist
         attachSessionTerminalToWindow(wv0, id, String(name);
                                       replayText = scrubSentinelLines(raw),
-                                      parent_session = parent_session)
+                                      parent_session = parent_session,
+                                      relation = relation)
     end
     @info "flootyWebUi: session terminal adopted" id pid = sess.pty.pid
     return id
