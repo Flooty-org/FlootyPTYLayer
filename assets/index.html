@@ -5475,8 +5475,7 @@
                     getComputedStyle(panel).display !== 'none' &&
                     panel.getBoundingClientRect().width > 50;
             });
-            const wsRoot = document.querySelector('.workspace');
-            const emptyContainer = wsRoot && wsRoot.dataset.emptyContainer === '1';
+            const emptyContainer = document.documentElement.dataset.emptyContainer === '1';
             const show = !anyCenterVisible && (foldedPanes.size > 0 || emptyContainer);
             el.hidden = !show;
             if (!show) return;
