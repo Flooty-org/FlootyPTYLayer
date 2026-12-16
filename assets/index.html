@@ -25,11 +25,13 @@
          FlootyOldPTY/libs uses — no CDN dependency for the input surface). -->
     <link rel="stylesheet" href="libs/codemirror.min.css" />
     <link rel="stylesheet" href="libs/dracula.min.css" />
+    <link rel="stylesheet" href="libs/katex/katex.min.css" />
     <script src="libs/codemirror.min.js"></script>
     <!-- markdown mode needs xml as its dependency -->
     <script src="libs/xml.min.js"></script>
     <script src="libs/markdown.min.js"></script>
     <script src="libs/julia.min.js"></script>
+    <script src="libs/katex/katex.min.js"></script>
     <!-- The data plane: one binary WebSocket per terminal carries the PTY
          bytes (raw, no JSON). runtime.js tells the page the channel's port. -->
     <script src="runtime.js"></script>
@@ -2369,6 +2371,12 @@
         #agentChatLog .chat-bubble.streaming {
             white-space: pre-wrap;
         }
+        /* Streaming WITH markdown: blocks own spacing — pre-wrap would turn
+           micromark's inter-element newlines into blank lines (the visible
+           gap during streaming that vanishes at finalize). */
+        #agentChatLog .chat-bubble.md.streaming {
+            white-space: normal;
+        }
         /* Agent text — the same quiet treatment as the reasoning block: rail
            flush against the left edge (square left corners), translucent
            panel. The rail carries the identity color (purple = the agent);
@@ -2480,6 +2488,8 @@
             white-space: pre-wrap;
         }
         #agentChatLog .chat-bubble.md p { margin: 0 0 8px; line-height: 1.55; }
+        #agentChatLog .chat-bubble.md .math-display { display: block; text-align: center; margin: 8px 0; overflow-x: auto; padding: 2px 0; }
+        #agentChatLog .chat-bubble.md .math-inline { overflow-x: auto; }
         #agentChatLog .chat-bubble.md > :first-child { margin-top: 0; }
         #agentChatLog .chat-bubble.md > :last-child { margin-bottom: 0; }
         #agentChatLog .chat-bubble.md h1,
@@ -6917,21 +6927,127 @@
         function escapeHtml(s) {
             return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
         }
+        // Math spans ($$, $, \(...\), \[...\]) are extracted BEFORE markdown
+        // (micromark-GFM has no math grammar) and restored as KaTeX HTML
+        // after. Code fences/spans are never treated as math; unclosed
+        // delimiters (mid-stream) stay literal until their closer arrives.
+        function mathToken(idx) { return 'MATHSPAN' + idx + 'ZZZ'; }
+        function extractMath(src) {
+            const spans = [];
+            let out = '';
+            let i = 0;
+            const n = src.length;
+            while (i < n) {
+                if ((i === 0 || src[i - 1] === '\n') && src.startsWith('```', i)) {
+                    const closeAt = src.indexOf('\n```', i + 3);
+                    let stop = closeAt === -1 ? n : closeAt + 4;
+                    const nl = src.indexOf('\n', stop);
+                    stop = nl === -1 ? n : nl + 1;
+                    out += src.slice(i, stop);
+                    i = stop;
+                    continue;
+                }
+                const ch = src[i];
+                if (ch === '`') {
+                    let run = 1;
+                    while (src[i + run] === '`') run++;
+                    const close = src.indexOf('`'.repeat(run), i + run);
+                    if (close === -1) { out += src.slice(i); break; }
+                    out += src.slice(i, close + run);
+                    i = close + run;
+                    continue;
+                }
+                if (ch === '\\' && i + 1 < n) {
+                    const nx = src[i + 1];
+                    if (nx === '[' || nx === '(') {
+                        const closer = nx === '[' ? '\\]' : '\\)';
+                        const end = src.indexOf(closer, i + 2);
+                        if (end !== -1) {
+                            spans.push({ tex: src.slice(i + 2, end), display: nx === '[' });
+                            out += mathToken(spans.length - 1);
+                            i = end + 2;
+                            continue;
+                        }
+                    }
+                }
+                if (ch === '$') {
+                    if (src[i + 1] === '$') {
+                        const end = src.indexOf('$$', i + 2);
+                        if (end > i + 2) {
+                            spans.push({ tex: src.slice(i + 2, end), display: true });
+                            out += mathToken(spans.length - 1);
+                            i = end + 2;
+                            continue;
+                        }
+                    } else {
+                        const nx = src[i + 1];
+                        if (nx && !/\s/.test(nx)) {
+                            let j = i + 1;
+                            let found = -1;
+                            while (j < n) {
+                                if (src[j] === '\\') { j += 2; continue; }
+                                if (src[j] === '$') { found = j; break; }
+                                if (src[j] === '\n' && src[j + 1] === '\n') break;
+                                j++;
+                            }
+                            if (found > i + 1 && !/\s/.test(src[found - 1])) {
+                                spans.push({ tex: src.slice(i + 1, found), display: false });
+                                out += mathToken(spans.length - 1);
+                                i = found + 1;
+                                continue;
+                            }
+                        }
+                    }
+                }
+                out += ch;
+                i++;
+            }
+            return { src: out, spans: spans };
+        }
+        function restoreMath(html, spans) {
+            spans.forEach(function (sp, idx) {
+                const tok = mathToken(idx);
+                let rendered = null;
+                if (window.katex && sp.tex.trim()) {
+                    try {
+                        rendered = window.katex.renderToString(sp.tex, {
+                            throwOnError: false, displayMode: sp.display, strict: false
+                        });
+                    } catch (e) { rendered = null; }
+                }
+                if (!rendered) {
+                    rendered = escapeHtml((sp.display ? '$$' : '$') + sp.tex +
+                                          (sp.display ? '$$' : '$'));
+                }
+                if (sp.display) {
+                    html = html.replace('<p>' + tok + '</p>',
+                                        '<div class="math-display">' + rendered + '</div>');
+                    html = html.split(tok).join('<span class="math-display-inline">' + rendered + '</span>');
+                } else {
+                    html = html.split(tok).join('<span class="math-inline">' + rendered + '</span>');
+                }
+            });
+            return html;
+        }
         function renderMarkdown(text) {
-            const src = (text === undefined || text === null) ? '' : String(text);
+            const raw = (text === undefined || text === null) ? '' : String(text);
+            const extracted = extractMath(raw);
+            const src = extracted.src;
             const ext = window.micromarkGfm || {};
+            let html = null;
             if (window.micromark && typeof ext.gfm === 'function') {
                 try {
                     // Same call shape as FlootyApp: the bundles export FACTORIES.
                     // allowDangerousHtml stays off, so agent text can never inject markup.
-                    return window.micromark(src, {
+                    html = window.micromark(src, {
                         extensions: [ext.gfm()],
                         htmlExtensions: [ext.gfmHtml()],
                         allowDangerousHtml: false
                     });
                 } catch (e) { /* fall through to escaped text */ }
             }
-            return escapeHtml(src).replace(/\n/g, '<br>');
+            if (html === null) html = escapeHtml(src).replace(/\n/g, '<br>');
+            return extracted.spans.length ? restoreMath(html, extracted.spans) : html;
         }
 
         // ---- tool call + result as one foldable block ----------------------
