@@ -1933,16 +1933,17 @@
            whole container hides only when every terminal panel is folded
            (.pane-folded-terminal above). */
         .terminal-panel.is-folded { display: none !important; }
-        /* Child terminal nested in its parent's frame: inset outline + title.
+        /* Child terminal nested in its parent's frame: inset outline only
+           (the drawing's CHILD SESSION caption is a hint, not presented).
            Non-split: absolute inset inside the (relative) container. Split
            arena: grid item margin (the split rules already size it auto). */
         .terminal-container:not(.split) .terminal-panel.child-frame {
             position: absolute;
-            top: 26px; left: 6px; right: 6px; bottom: 6px;
+            top: 10px; left: 10px; right: 10px; bottom: 10px;
             width: auto; height: auto;
         }
         .terminal-container.split .terminal-panel.child-frame {
-            margin: 26px 6px 6px;
+            margin: 10px 6px 6px;
         }
         .terminal-panel.child-frame {
             border: 1px solid rgba(177,140,255,0.30);
@@ -1969,17 +1970,6 @@
         .child-rail-seg .fold-seg-label { writing-mode: vertical-rl; font-size: 9px; font-weight: 700; letter-spacing: 0.18em; }
         .terminal-panel.child-frame .xterm { padding-right: 34px; }
         .terminal-panel.has-child-left .xterm { padding-left: 34px; }
-        .terminal-panel.child-frame::before {
-            content: 'CHILD SESSION';
-            position: absolute;
-            top: -19px;
-            left: 10px;
-            font: 700 10px Menlo, Consolas, monospace;
-            letter-spacing: 0.18em;
-            color: rgba(177,140,255,0.75);
-            pointer-events: none;
-            z-index: 5;
-        }
         .terminal-panel:hover > .pane-fold-handle { opacity: 1; }
         /* Hover fold handles at the CENTER of each pane's edge. */
         .pane-fold-handle {
@@ -2146,27 +2136,15 @@
         /* Sharing widths: chat/workspace give the center panes room. */
         .workspace.sibling-sharing #thinkingPanel { width: min(300px, 26vw) !important; }
         .workspace.sibling-sharing #workspacePanel { flex-basis: min(280px, 24vw) !important; }
-        /* Child session sits inside its parent frame: inset outline + title. */
+        /* Child session inside its parent frame: inset outline only (the
+           drawing's CHILD SESSION caption is a hint, not presented). */
         .workspace.sibling-sharing #typstPanel,
         .workspace.sibling-sharing #browserPanel,
         .workspace.sibling-sharing #pdfPanel,
         .workspace.sibling-sharing #worldPanel {
-            margin: 30px 6px 6px;
+            margin: 10px 6px 6px;
             border: 1px solid rgba(177,140,255,0.28);
-            border-radius: 8px;
-        }
-        .workspace.sibling-sharing #typstPanel::before,
-        .workspace.sibling-sharing #browserPanel::before,
-        .workspace.sibling-sharing #pdfPanel::before,
-        .workspace.sibling-sharing #worldPanel::before {
-            content: 'CHILD SESSION';
-            position: absolute;
-            top: -20px;
-            left: 10px;
-            font: 700 10px Menlo, Consolas, monospace;
-            letter-spacing: 0.18em;
-            color: rgba(177,140,255,0.75);
-            pointer-events: none;
+            border-radius: 12px;
         }
 
         .world-panel {
