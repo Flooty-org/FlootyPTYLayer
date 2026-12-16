@@ -7199,12 +7199,23 @@
                                 msg.role === 'monitorThinking');
                 const text = msg.text || '';
                 if (msg.streaming) {
-                    // LIVE stream: render plain text in place (pre-wrap). The
-                    // old code alternated raw textContent with a full markdown
-                    // innerHTML re-render every 150ms — both reflow the bubble
-                    // differently, so it visibly jumped/flickered while reading.
                     bubble.classList.add('streaming');
-                    if (bubble.textContent !== text) {
+                    if (mdRole) {
+                        // Incremental markdown while streaming (throttled):
+                        // formatting appears live instead of all at once at
+                        // finalize. micromark tolerates partial constructs;
+                        // the finalize branch below re-renders authoritatively.
+                        const now = Date.now();
+                        if (bubble.__mdText !== text &&
+                            (!bubble.__mdAt || now - bubble.__mdAt >= MD_RENDER_MS)) {
+                            const follow = bubble.scrollHeight - bubble.scrollTop
+                                           - bubble.clientHeight < 24;
+                            bubble.innerHTML = renderMarkdown(text);
+                            bubble.__mdText = text;
+                            bubble.__mdAt = now;
+                            if (follow) bubble.scrollTop = bubble.scrollHeight;
+                        }
+                    } else if (bubble.textContent !== text) {
                         // Follow the growing text, but only when the reader is
                         // already at the bottom (manual scroll-up sticks).
                         const follow = bubble.scrollHeight - bubble.scrollTop
