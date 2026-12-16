@@ -2428,6 +2428,12 @@
             max-height: 42vh;
             overflow-y: auto;
         }
+        /* Rendered markdown owns its spacing: the role rule's pre-wrap would
+           turn micromark's inter-element newlines into blank lines between
+           paragraphs in finalized thinking (visible gaps vs text bubbles). */
+        #agentChatLog .role-thinking .chat-bubble.md {
+            white-space: normal;
+        }
         /* Markdown inside agent text (micromark + GFM, the bundles FlootyApp uses).
            Code blocks get the terminal's own colours so prose and commands read as
            one thing. */
