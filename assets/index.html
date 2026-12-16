@@ -7178,43 +7178,50 @@
             for (let i = shown; i < chat.length; i++) {
                 pane.appendChild(chatMessageNode(chat[i]));
             }
-            const lastNode = pane.lastElementChild;
-            const lastMsg = chat[chat.length - 1];
-            if (lastMsg && lastMsg.role === 'tool') {
-                updateToolNode(lastNode, lastMsg);
-            } else {
-                const lastBubble = lastNode ? lastNode.querySelector('.chat-bubble') : null;
-                if (lastBubble) {
-                    const mdRole = lastMsg &&
-                        (lastMsg.role === 'text' ||
-                         lastMsg.role === 'thinking' ||
-                         lastMsg.role === 'monitorThinking');
-                    const text = lastMsg ? lastMsg.text : '';
-                    if (lastMsg && lastMsg.streaming) {
-                        // LIVE stream: render plain text in place (pre-wrap). The
-                        // old code alternated raw textContent with a full markdown
-                        // innerHTML re-render every 150ms — both reflow the bubble
-                        // differently, so it visibly jumped/flickered while reading.
-                        lastBubble.classList.add('streaming');
-                        if (lastBubble.textContent !== text) {
-                            // Follow the growing text, but only when the reader is
-                            // already at the bottom (manual scroll-up sticks).
-                            const follow = lastBubble.scrollHeight - lastBubble.scrollTop
-                                           - lastBubble.clientHeight < 24;
-                            lastBubble.textContent = text;
-                            if (follow) lastBubble.scrollTop = lastBubble.scrollHeight;
-                        }
-                    } else if (mdRole) {
-                        lastBubble.classList.remove('streaming');
-                        const now = Date.now();
-                        if (!lastBubble.__mdAt || now - lastBubble.__mdAt >= MD_RENDER_MS) {
-                            lastBubble.innerHTML = renderMarkdown(text);
-                            lastBubble.__mdAt = now;
-                        }
-                    } else {
-                        lastBubble.classList.remove('streaming');
-                        if (lastBubble.textContent !== text) lastBubble.textContent = text;
+            // Sync the last few nodes (thinking + text + tool tail), not just
+            // the last: a thinking bubble finalized AFTER text streaming
+            // started is no longer the last node, and last-only sync left
+            // its DOM frozen mid-sentence with a stuck `streaming` class
+            // while the data array held the complete text.
+            const syncNodes = pane.querySelectorAll('.chat-msg');
+            for (let i = Math.max(0, chat.length - 3); i < chat.length; i++) {
+                const node = syncNodes[i];
+                const msg = chat[i];
+                if (!node || !msg) continue;
+                if (msg.role === 'tool') {
+                    updateToolNode(node, msg);
+                    continue;
+                }
+                const bubble = node.querySelector('.chat-bubble');
+                if (!bubble) continue;
+                const mdRole = (msg.role === 'text' ||
+                                msg.role === 'thinking' ||
+                                msg.role === 'monitorThinking');
+                const text = msg.text || '';
+                if (msg.streaming) {
+                    // LIVE stream: render plain text in place (pre-wrap). The
+                    // old code alternated raw textContent with a full markdown
+                    // innerHTML re-render every 150ms — both reflow the bubble
+                    // differently, so it visibly jumped/flickered while reading.
+                    bubble.classList.add('streaming');
+                    if (bubble.textContent !== text) {
+                        // Follow the growing text, but only when the reader is
+                        // already at the bottom (manual scroll-up sticks).
+                        const follow = bubble.scrollHeight - bubble.scrollTop
+                                       - bubble.clientHeight < 24;
+                        bubble.textContent = text;
+                        if (follow) bubble.scrollTop = bubble.scrollHeight;
                     }
+                } else if (mdRole) {
+                    bubble.classList.remove('streaming');
+                    if (bubble.__mdText !== text) {
+                        bubble.innerHTML = renderMarkdown(text);
+                        bubble.__mdText = text;
+                        bubble.__mdAt = Date.now();
+                    }
+                } else {
+                    bubble.classList.remove('streaming');
+                    if (bubble.textContent !== text) bubble.textContent = text;
                 }
             }
             if (atBottom) {
