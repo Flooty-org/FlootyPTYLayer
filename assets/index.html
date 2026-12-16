@@ -7016,8 +7016,12 @@
                 let rendered = null;
                 if (window.katex && sp.tex.trim()) {
                     try {
+                        // output:'html' — the default htmlAndMathml duplicates
+                        // every glyph on copy (MathML layer + visual layer
+                        // both land in the selection).
                         rendered = window.katex.renderToString(sp.tex, {
-                            throwOnError: false, displayMode: sp.display, strict: false
+                            throwOnError: false, displayMode: sp.display,
+                            strict: false, output: 'html'
                         });
                     } catch (e) { rendered = null; }
                 }
