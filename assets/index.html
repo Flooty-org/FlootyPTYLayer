@@ -4870,6 +4870,13 @@
         function closeTerminal(terminalId) {
             const info = terminals[terminalId];
             if (!info) return;
+            // Prune stale fold state: dead terminal keys kept the phantom
+            // (and phantom-active container hiding) stuck on forever.
+            try {
+                if (typeof foldedPanes !== 'undefined') {
+                    foldedPanes.delete(terminalFoldKey(terminalId));
+                }
+            } catch (e) {}
 
             if (info.juliaId && !info.exited) {
                 killJuliaTerminal(info.juliaId, terminalId);
@@ -5873,6 +5880,12 @@
             if (!rail) return;
             rail.querySelectorAll('.sibling-fold-tab, .sibling-fold-sep, .sibling-fold-label, .sibling-fold-seg').forEach(e => e.remove());
             const hasFolds = foldedPanes.size > 0;
+            // Invariant: container hidden iff every terminal panel folded
+            // (recomputed here so close/prune paths can't strand the class).
+            try {
+                const wsEl = document.querySelector('.workspace');
+                wsEl && wsEl.classList.toggle('pane-folded-terminal', allTerminalPanelsFolded());
+            } catch (_) {}
             // Design rail: ONLY folded center-sibling segments, full-height
             // flex segments. Nothing folded -> no rail at all. Navigation
             // to unfolded siblings goes through the phantom/tree map.
