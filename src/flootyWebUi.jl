@@ -3266,12 +3266,16 @@ function applyFramelessChrome!(win::Ptr{Cvoid})
 end
 
 # Window drag handle: swizzled sendEvent: intercepts LeftMouseDown in the
-# top-center handle rect and hands it to -[NSWindow performDragWithEvent:]
-# (the canonical custom-titlebar recipe; WKWebView has no app-region drag).
-# All other events chain to the original IMP untouched.
+# top-center handle rect and hand-tracks the drag ([win setFrameOrigin:]
+# from global mouse delta). performDragWithEvent: is NOT in the public
+# AppKit headers / not responding on NSWindow (verified), so manual
+# tracking is the reliable path. All other events chain untouched.
 const _dragOrigImp = Ref{Ptr{Cvoid}}(C_NULL)
 const _dragWindow = Ref{Ptr{Cvoid}}(C_NULL)
 const _dragInstalled = Ref(false)
+const _dragActive = Ref(false)
+const _dragStartMouse = Ref{NTuple{2, Float64}}((0.0, 0.0))
+const _dragStartOrigin = Ref{NTuple{2, Float64}}((0.0, 0.0))
 
 function _flootyDragSendEvent(_self::Ptr{Cvoid}, _cmd::Ptr{Cvoid}, ev::Ptr{Cvoid})
     win = _dragWindow[]
@@ -3280,10 +3284,26 @@ function _flootyDragSendEvent(_self::Ptr{Cvoid}, _cmd::Ptr{Cvoid}, ev::Ptr{Cvoid
         try
             sel = s -> ccall(:sel_registerName, Ptr{Cvoid}, (Cstring,), s)
             t = ccall(:objc_msgSend, Clong, (Ptr{Cvoid}, Ptr{Cvoid}), ev, sel("type"))
-            if t == 1  # NSEventTypeLeftMouseDown
-                evWin = ccall(:objc_msgSend, Ptr{Cvoid},
-                              (Ptr{Cvoid}, Ptr{Cvoid}), ev, sel("window"))
-                if evWin == win
+            evWin = ccall(:objc_msgSend, Ptr{Cvoid},
+                          (Ptr{Cvoid}, Ptr{Cvoid}), ev, sel("window"))
+            if evWin == win
+                if _dragActive[]
+                    if t == 6 || t == 7  # Left/RightMouseDragged
+                        cur = ccall(:objc_msgSend, NTuple{2, Float64},
+                                    (Ptr{Cvoid}, Ptr{Cvoid}),
+                                    ccall(:objc_getClass, Ptr{Cvoid}, (Cstring,), "NSEvent"),
+                                    sel("mouseLocation"))
+                        newOrigin = (_dragStartOrigin[][1] + (cur[1] - _dragStartMouse[][1]),
+                                     _dragStartOrigin[][2] + (cur[2] - _dragStartMouse[][2]))
+                        ccall(:objc_msgSend, Cvoid,
+                              (Ptr{Cvoid}, Ptr{Cvoid}, NTuple{2, Float64}),
+                              win, sel("setFrameOrigin:"), newOrigin)
+                        proceed = false
+                    elseif t == 1 || t == 2 || t == 3 || t == 4  # Down/Up ends tracking
+                        _dragActive[] = false
+                        proceed = false
+                    end
+                elseif t == 1  # NSEventTypeLeftMouseDown
                     loc = ccall(:objc_msgSend, NTuple{2, Float64},
                                 (Ptr{Cvoid}, Ptr{Cvoid}), ev, sel("locationInWindow"))
                     fr = ccall(:objc_msgSend, Webviews.PlatformImpl.CGRect,
@@ -3293,20 +3313,24 @@ function _flootyDragSendEvent(_self::Ptr{Cvoid}, _cmd::Ptr{Cvoid}, ev::Ptr{Cvoid
                     # Handle: top-center 180pt; band covers titled (28px
                     # titlebar + 28px handle) and frameless (28px) alike.
                     if abs(loc[1] - W / 2) <= 90 && loc[2] > H - 56
-                        selP = sel("performDragWithEvent:")
-                        can = ccall(:objc_msgSend, Bool,
-                                    (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),
-                                    win, sel("respondsToSelector:"), selP)
-                        if can
-                            ccall(:objc_msgSend, Cvoid,
-                                  (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),
-                                  win, selP, ev)
-                            proceed = false
+                        _dragStartMouse[] = ccall(
+                            :objc_msgSend, NTuple{2, Float64},
+                            (Ptr{Cvoid}, Ptr{Cvoid}),
+                            ccall(:objc_getClass, Ptr{Cvoid}, (Cstring,), "NSEvent"),
+                            sel("mouseLocation"))
+                        _dragStartOrigin[] = (fr.origin.x, fr.origin.y)
+                        _dragActive[] = true
+                        proceed = false
+                        if get(ENV, "FLOOTY_DRAG_LOG", "") == "1"
+                            @info "[drag] begin loc=$(loc) frame=$(W)x$(H) origin=$(_dragStartOrigin[])"
                         end
                     end
                 end
             end
-        catch
+        catch err
+            if get(ENV, "FLOOTY_DRAG_LOG", "") == "1"
+                @debug "[drag] handler error" exception = err
+            end
         end
     end
     if proceed
@@ -3317,6 +3341,7 @@ function _flootyDragSendEvent(_self::Ptr{Cvoid}, _cmd::Ptr{Cvoid}, ev::Ptr{Cvoid
     end
     return nothing
 end
+
 
 "Install the drag-handle sendEvent: swizzle once (macOS, frameless only)."
 function installWindowDragHandle!(wv)
