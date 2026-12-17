@@ -1951,18 +1951,17 @@
             border: 1px solid rgba(177,140,255,0.30);
             border-radius: 12px;
         }
-        /* Inner rails of a child frame (nested frame carries its own rails):
-           left = this session's split children; right = shared-panel
-           toggles (chat/workspace are compound-wide singletons). */
+        /* Inner rail of a child frame (nested frame carries its own rails):
+           left = this session's split children. No inner right rail —
+           chat/workspace are compound-wide singletons at the outermost
+           level (outset right rail), folded there when the parent folds. */
         .child-rail-left, .child-rail-right {
             position: absolute; top: 0; bottom: 0; width: 26px; z-index: 55;
             display: none; flex-direction: column; align-items: stretch;
             background: rgba(18, 18, 20, 0.85); overflow: hidden;
         }
         .child-rail-left { left: 0; border-right: 1px solid rgba(255, 255, 255, 0.10); }
-        .child-rail-right { right: 0; border-left: 1px solid rgba(255, 255, 255, 0.10); }
-        .terminal-panel.child-frame .child-rail-left.has-kids,
-        .terminal-panel.child-frame .child-rail-right { display: flex; }
+        .terminal-panel.child-frame .child-rail-left.has-kids { display: flex; }
         .child-rail-seg {
             flex: 1 1 auto; min-height: 44px; border: none; border-bottom: 1px solid rgba(255, 255, 255, 0.10);
             background: transparent; color: rgba(255, 255, 255, 0.62); cursor: pointer; padding: 8px 0;
@@ -1970,7 +1969,6 @@
         }
         .child-rail-seg:hover { color: #fff; background: rgba(255, 255, 255, 0.10); }
         .child-rail-seg .fold-seg-label { writing-mode: vertical-rl; font-size: 9px; font-weight: 700; letter-spacing: 0.18em; }
-        .terminal-panel.child-frame .xterm { padding-right: 34px; }
         .terminal-panel.has-child-left .xterm { padding-left: 34px; }
         .terminal-panel:hover > .pane-fold-handle { opacity: 1; }
         /* Hover fold handles at the CENTER of each pane's edge. */
@@ -3954,6 +3952,10 @@
         // Unfolding a terminal in the chat compound (spawn or rail/entry
         // activation) folds chat to the right rail — for BOTH relations;
         // child additionally renders inset-framed, sibling full-frame.
+        // A CHILD unfolding also folds the parent's WORKSPACE: the parent
+        // is folded for the inset to be visible, so BOTH outset shared
+        // panels show as segments on the outset right rail (their home
+        // level), never duplicated inside the child frame.
         function foldChatForTerminalActivation(info) {
             if (!terminalChatCompound(info)) return;
             try {
@@ -3961,51 +3963,29 @@
                 // Transient fold: never persist a collapsed chat for next boot.
                 localStorage.removeItem('flooty.chat.collapsed');
             } catch (_) {}
+            if (terminalIsChild(info)) {
+                try {
+                    window.flootyWorkspaceSetOpen && window.flootyWorkspaceSetOpen(false);
+                    localStorage.removeItem('flooty.workspace.collapsed');
+                } catch (_) {}
+            }
         }
 
         // Inner rails for a child-frame terminal panel: left segments are
-        // its own split children; right segments toggle the SHARED panels
-        // (chat/workspace — compound-wide singletons, see PANEL_DEFS).
+        // its own split children (its folded center siblings). There is NO
+        // inner right rail: chat/workspace are shared singletons living at
+        // the outermost compound level — when this child is unfolded the
+        // parent is folded and they sit on the OUTSET right rail.
         function renderChildFrameRails(panel, tid, info) {
             if (!panel || !tid) return;
+            const staleRight = panel.querySelector(':scope > .child-rail-right');
+            staleRight && staleRight.remove();
+            panel.classList.remove('has-child-right');
             let left = panel.querySelector(':scope > .child-rail-left');
             if (!left) {
                 left = document.createElement('div');
                 left.className = 'child-rail-left';
                 panel.appendChild(left);
-            }
-            let right = panel.querySelector(':scope > .child-rail-right');
-            if (!right) {
-                right = document.createElement('div');
-                right.className = 'child-rail-right';
-                panel.appendChild(right);
-                for (const def of SHARED_PANELS) {
-                    const b = document.createElement('button');
-                    b.type = 'button';
-                    b.className = 'child-rail-seg';
-                    b.dataset.sharedKind = def.kind;
-                    const lb = document.createElement('span');
-                    lb.className = 'fold-seg-label';
-                    lb.textContent = def.label.toUpperCase();
-                    b.appendChild(lb);
-                    const drv = sharedDriverInfo();
-                    b.title = def.label + ' (shared panel)' +
-                        (def.kind === 'chat' && drv && drv.name ? ' — driver: ' + drv.name : '') + ' — toggle';
-                    b.addEventListener('click', e => {
-                        e.stopPropagation();
-                        if (def.kind === 'chat') {
-                            const p = document.getElementById('thinkingPanel');
-                            const open = !!(p && !p.classList.contains('closed'));
-                            window.flootyChatSetOpen && window.flootyChatSetOpen(!open);
-                            if (!open) { try { localStorage.removeItem('flooty.chat.collapsed'); } catch (_) {} }
-                        } else {
-                            const p = document.getElementById('workspacePanel');
-                            const open = !!(p && !p.classList.contains('closed'));
-                            window.flootyWorkspaceSetOpen && window.flootyWorkspaceSetOpen(!open);
-                        }
-                    });
-                    right.appendChild(b);
-                }
             }
             const kids = (typeof splitPool === 'function') ? splitPool(tid) : [];
             left.textContent = '';
