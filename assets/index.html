@@ -9364,6 +9364,37 @@
                     renderAttention(state);
                 } catch (e) {}
             };
+            // External file change (local watcher or remote poll): reload
+            // the open editor document when it matches and is not dirty —
+            // never clobber unsaved user edits.
+            const reloadOpenEditorFile = async (folderId, relPath) => {
+                try {
+                    const layer = window.editorLayer;
+                    const api = layer && typeof layer.api === 'function' ? layer.api() : null;
+                    if (!api || typeof api.getDocument !== 'function' ||
+                        typeof api.setDocument !== 'function') return;
+                    const doc = api.getDocument();
+                    if (!doc || !doc.path || doc.dirty) return;
+                    const norm = p => String(p).replace(/\\/g, '/');
+                    const dp = norm(doc.path);
+                    const rp = norm(relPath);
+                    if (!(dp === rp || dp.endsWith('/' + rp) || rp.endsWith('/' + dp))) return;
+                    const treeId = (typeof window.flootyWorkspaceTerminalId === 'function'
+                        ? window.flootyWorkspaceTerminalId() : '') || activeFileTreeId || '';
+                    const result = await callJulia('workspaceReadFile', JSON.stringify({
+                        terminal_id: treeId, folder_id: String(folderId || ''), path: String(relPath)
+                    })).catch(() => null);
+                    if (!result || result.success === false) return;
+                    const cur = api.getDocument();
+                    if (!cur || cur.dirty) return;
+                    api.setDocument({
+                        path: result.path || doc.path,
+                        content: result.content || '',
+                        language: languageForPath(doc.path),
+                        saved: true, refreshList: false
+                    });
+                } catch (e) {}
+            };
             window.handleWorkspaceFileChange = payload => {
                 try {
                     const sid = payload && payload.session_id ? String(payload.session_id) : '';
@@ -9385,6 +9416,10 @@
                         const fid = String(payload.folder_id);
                         const container = list.querySelector('.folder-tree[data-folder-id="' + fid.replace(/"/g, '\\"') + '"]');
                         if (container && expandedFolderTrees.has(fid)) openFolderTree(fid, container);
+                    }
+                    if (payload && payload.path && payload.path !== 'remote-tree' &&
+                        payload.action !== 'deleted') {
+                        reloadOpenEditorFile(id, String(payload.path));
                     }
                 } catch (e) {}
             };
