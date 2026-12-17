@@ -1947,10 +1947,8 @@
         .terminal-container.split .terminal-panel.child-frame {
             margin: 10px 6px 6px;
         }
-        .terminal-panel.child-frame {
-            border: 1px solid rgba(177,140,255,0.30);
-            border-radius: 12px;
-        }
+        /* Child-frame nesting is shown by inset spacing + inner rail only:
+           no border, no rounded corners on frame panels. */
         /* Inner rail of a child frame (nested frame carries its own rails):
            left = this session's split children. No inner right rail —
            chat/workspace are compound-wide singletons at the outermost
@@ -2136,15 +2134,13 @@
         /* Sharing widths: chat/workspace give the center panes room. */
         .workspace.sibling-sharing #thinkingPanel { width: min(300px, 26vw) !important; }
         .workspace.sibling-sharing #workspacePanel { flex-basis: min(280px, 24vw) !important; }
-        /* Child session inside its parent frame: inset outline only (the
-           drawing's CHILD SESSION caption is a hint, not presented). */
+        /* Child session inside its parent frame: inset spacing only (no
+           border/radius; the drawing's CHILD SESSION caption is a hint). */
         .workspace.sibling-sharing #typstPanel,
         .workspace.sibling-sharing #browserPanel,
         .workspace.sibling-sharing #pdfPanel,
         .workspace.sibling-sharing #worldPanel {
             margin: 10px 6px 6px;
-            border: 1px solid rgba(177,140,255,0.28);
-            border-radius: 12px;
         }
 
         .world-panel {
