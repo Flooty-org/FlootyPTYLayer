@@ -3231,11 +3231,25 @@ FLOOTY_FRAMELESS=0. macOS only.
 framelessEnabled() = Sys.isapple() &&
     (get(ENV, "FLOOTY_FRAMELESS", "true") in ("1", "true"))
 
-"Apply frameless chrome setters to an NSWindow (safe at creation time)."
+"Apply frameless chrome to an NSWindow AFTER Webviews construction.
+
+Order matters: Webviews' constructor calls resize!, which resets
+styleMask to titled|closable|miniaturizable|resizable — clobbering any
+FullSizeContentView bit set at window creation (measured: custom
+window via unsafe_window_handle still lost it). So: create normally,
+then re-apply the full mask here. With the CORRECT bit (1<<15;
+1<<14 is FullScreen and crashes AppKit) post-creation setStyleMask:
+is safe — Webviews' own resize! does it routinely. resize! also runs
+on close ((1,1) nudge) — frameless need not survive that."
 function applyFramelessChrome!(win::Ptr{Cvoid})
     win == C_NULL && return nothing
     try
         sel = s -> ccall(:sel_registerName, Ptr{Cvoid}, (Cstring,), s)
+        cur = ccall(:objc_msgSend, UInt64,
+                    (Ptr{Cvoid}, Ptr{Cvoid}), win, sel("styleMask"))
+        ccall(:objc_msgSend, Cvoid,
+              (Ptr{Cvoid}, Ptr{Cvoid}, UInt64), win, sel("setStyleMask:"),
+              cur | (UInt64(1) << 15))
         ccall(:objc_msgSend, Cvoid,
               (Ptr{Cvoid}, Ptr{Cvoid}, Bool), win,
               sel("setTitlebarAppearsTransparent:"), true)
@@ -3251,55 +3265,17 @@ function applyFramelessChrome!(win::Ptr{Cvoid})
     return nothing
 end
 
-"""
-    _newFramelessNSWindow(width, height) -> Ptr{Cvoid}
-
-Bare NSWindow with FullSizeContentView in its styleMask FROM INIT
-(mutating styleMask after creation throws an uncatchable ObjC
-exception — measured crash). Pass as `unsafe_window_handle` so
-Webviews embeds its WKWebView; main thread only, like browserWindow.jl.
-"""
-function _newFramelessNSWindow(width::Int, height::Int)
-    cls = ccall(:objc_getClass, Ptr{Cvoid}, (Cstring,), "NSWindow")
-    alloc = ccall(:sel_registerName, Ptr{Cvoid}, (Cstring,), "alloc")
-    win = ccall(:objc_msgSend, Ptr{Cvoid}, (Ptr{Cvoid}, Ptr{Cvoid}), cls, alloc)
-    rect = Webviews.PlatformImpl.CGRect(0, 0, width, height)
-    sel = ccall(:sel_registerName, Ptr{Cvoid}, (Cstring,),
-                "initWithContentRect:styleMask:backing:defer:")
-    # titled|closable|miniaturizable|resizable|fullSizeContentView(1<<15;
-    # note 1<<14 is FullScreen — setting it crashes AppKit)
-    style = UInt64(1 | 2 | 4 | 8) | (UInt64(1) << 15)
-    win = ccall(:objc_msgSend, Ptr{Cvoid},
-                (Ptr{Cvoid}, Ptr{Cvoid}, Webviews.PlatformImpl.CGRect,
-                 UInt64, UInt64, Bool),
-                win, sel, rect, style, UInt64(2), false)
-    # Keep alive past close (Webviews' finalizer dereferences the handle).
-    ccall(:objc_msgSend, Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}, Bool),
-          win, ccall(:sel_registerName, Ptr{Cvoid}, (Cstring,),
-                     "setReleasedWhenClosed:"), false)
-    applyFramelessChrome!(win)
-    return win
-end
-
-"Create the main Webview, frameless when enabled and creation succeeds."
+"Create the main Webview; frameless chrome applied post-construction."
 function _newMainWebview(width::Int, height::Int, title::AbstractString)
-    if framelessEnabled()
-        try
-            win = _newFramelessNSWindow(width, height)
-            if win != C_NULL
-                return Webviews.Webview((width, height); title=title, debug=false,
-                                        unsafe_window_handle=win,
-                                        enable_webio=false, auto_terminate=true)
-            end
-        catch err
-            @debug "flootyWebUi: frameless window creation failed, using default" exception = err
-        end
-    end
     wv = Webviews.Webview((width, height); title=title, debug=false,
                           enable_webio=false, auto_terminate=true)
-    # Fallback chrome (no styleMask mutation — that throws post-creation):
-    # transparent titlebar + hidden title + background drag still apply.
-    framelessEnabled() && applyFramelessChrome!(Webviews.window_handle(wv))
+    if framelessEnabled()
+        try
+            applyFramelessChrome!(Webviews.window_handle(wv))
+        catch err
+            @debug "flootyWebUi: frameless chrome failed" exception = err
+        end
+    end
     return wv
 end
 
