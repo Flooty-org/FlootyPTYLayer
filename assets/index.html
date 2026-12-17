@@ -1901,7 +1901,7 @@
         /* The left rail exists only while panes are folded (expanded layout
            has no rail, per the reference drawings). */
         #terminal-tabs { display: none; }
-        #terminal-tabs.has-folds, #terminal-tabs.has-siblings { display: flex; }
+        #terminal-tabs.has-folds { display: flex; }
         .sibling-fold-seg {
             flex: 1 1 auto;
             min-height: 48px;
@@ -4577,44 +4577,11 @@
         }
 
         function renderRootRail() {
-            const rail = document.getElementById('terminal-tabs');
-            if (!rail) return;
-            rail.textContent = '';
-            const all = tabEntries();
-            const sids = new Set(all.map(e => e.sid).filter(Boolean));
-            const roots = all.filter(e => !e.parent || !sids.has(e.parent));
-            const active = currentEntry(all);
-            const activeRoot = active ? rootOf(active, all) : null;
-            for (const r of roots) {
-                const el = document.createElement('div');
-                el.className = 'root-icon' + (r === activeRoot ? ' active' : '');
-                el.id = 'root-' + r.key;
-                el.title = r.name;
-                const glyph = document.createElement('span');
-                glyph.className = 'glyph';
-                glyph.textContent = glyphOf(r);
-                el.appendChild(glyph);
-                if (busyOf(r)) {
-                    const d = document.createElement('span');
-                    d.className = 'dot';
-                    el.appendChild(d);
-                }
-                if (r.kind === 'chat' && r.chat !== CHAT_SESSION_ID) {
-                    const close = document.createElement('span');
-                    close.className = 'close-btn';
-                    close.textContent = '×';
-                    close.onclick = function (ev) {
-                        ev.stopPropagation();
-                        closeChatSession(r.chat);
-                    };
-                    el.appendChild(close);
-                }
-                el.onclick = function () { activateEntry(r); };
-                rail.appendChild(el);
-            }
-            // No tree-map/settings buttons on the rail (design: rail =
-            // session segments only). Tree map: Ctrl+Shift+O; Settings:
-            // Ctrl+, or the session dial's Settings item.
+            // Left rail is owned solely by syncSiblingFoldRail: it contains
+            // ONLY folded center-sibling segments (design). Root navigation
+            // lives in the phantom + tree map (Ctrl+Shift+O). Kept as the
+            // renderTabRail entry point for existing callers.
+            try { syncSiblingFoldRail(); } catch (_) {}
             return undefined;
         }
 
@@ -5749,7 +5716,7 @@
                 if (cur) {
                     pushEntry(cur);
                     for (const e of entries)
-                        if (e !== cur && cur.parent && e.parent === cur.parent) pushEntry(e);
+                        if (e !== cur && (e.parent || null) === (cur.parent || null)) pushEntry(e);
                 }
             }
             const coveredKinds = new Set(boxes.map(e => siblingKindOf(e.info || e)));
@@ -5833,21 +5800,12 @@
             if (!rail) return;
             rail.querySelectorAll('.sibling-fold-tab, .sibling-fold-sep, .sibling-fold-label, .sibling-fold-seg').forEach(e => e.remove());
             const hasFolds = foldedPanes.size > 0;
-            // Sibling roots (e.g. root chat + a root terminal sibling) stay
-            // navigable on the rail even when nothing is folded: the chat
-            // sibling must be visible here, not only while panes fold away.
-            let hasSiblings = false;
-            try {
-                const all = tabEntries();
-                const sids = new Set(all.map(e => e.sid).filter(Boolean));
-                hasSiblings = all.filter(e => !e.parent || !sids.has(e.parent)).length >= 2;
-            } catch (_) {}
+            // Design rail: ONLY folded center-sibling segments, full-height
+            // flex segments. Nothing folded -> no rail at all. Navigation
+            // to unfolded siblings goes through the phantom/tree map.
             rail.classList.toggle('has-folds', hasFolds);
-            rail.classList.toggle('has-siblings', hasSiblings);
+            rail.classList.remove('has-siblings');
             if (hasFolds) {
-                const sep = document.createElement('div');
-                sep.className = 'sibling-fold-sep';
-                rail.appendChild(sep);
                 const addSeg = (label, title, onClick) => {
                     const b = document.createElement('button');
                     b.type = 'button';
