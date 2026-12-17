@@ -3990,6 +3990,9 @@
         function terminalChatCompound(info) {
             if (!info) return false;
             if (isChatSessionId(info.parentSession)) return true;
+            // Direct child of the compound (sibling terminal): same frame.
+            if (window.__compoundId && info.parentSession &&
+                String(info.parentSession) === String(window.__compoundId)) return true;
             if (info.splitParent && terminals[info.splitParent])
                 return terminalChatCompound(terminals[info.splitParent]);
             // Root peer of the root chat: same container frame.
@@ -4892,12 +4895,16 @@
             if (typeof applySplitLayout === 'function') applySplitLayout();
             renderTabRail();
             try { window.flootyWorkspaceRefresh && window.flootyWorkspaceRefresh(); } catch (_) {}
-            // Julia session hooks register asynchronously; a second refresh
-            // catches compound/empty ids created by first-launch parenting.
+            // Julia session hooks register asynchronously; delayed refreshes
+            // catch compound/empty ids created by first-launch parenting.
             setTimeout(() => {
                 try { window.flootyWorkspaceRefresh && window.flootyWorkspaceRefresh(); } catch (_) {}
                 try { renderTabRail(); } catch (_) {}
             }, 900);
+            setTimeout(() => {
+                try { window.flootyWorkspaceRefresh && window.flootyWorkspaceRefresh(); } catch (_) {}
+                try { renderTabRail(); } catch (_) {}
+            }, 2500);
         }
 
         function closeTerminal(terminalId) {
@@ -5554,6 +5561,17 @@
         function findSurfaceHost(info) {
             const pid = String((info && (info.parent || info.parentSession)) || '');
             if (!pid) return null;
+            // Parent is the COMPOUND: host surface is the compound driver's
+            // surface (chat driver -> chat host, terminal driver -> arena).
+            if (window.__compoundId && pid === String(window.__compoundId)) {
+                const drv = window.__driverId;
+                if (drv && chatTabs[drv])
+                    return { sid: drv, paneId: null, kind: 'chat', info: chatTabs[drv] };
+                const dtid = drv ? Object.keys(terminals).find(k =>
+                    terminals[k].juliaId && String(terminals[k].juliaId) === String(drv)) : null;
+                if (dtid) return { sid: drv, paneId: dtid, kind: 'terminal', info: terminals[dtid] };
+                return null;
+            }
             if (pid === CHAT_SESSION_ID && chatTabs[pid])
                 return { sid: pid, paneId: null, kind: 'chat', info: chatTabs[pid] };
             const tid = Object.keys(terminals).find(k =>
@@ -9559,6 +9577,7 @@
                 if (state.empty_id) window.__emptyId = state.empty_id;
                 if (state.compound_id) window.__compoundId = state.compound_id;
                 if (state.driver_session_id) window.__driverId = state.driver_session_id;
+                try { window.__syncRightRail && window.__syncRightRail(); } catch (_) {}
                 // Per-session layout is authoritative for which panes are
                 // visible; a deeper/compound child can fold its parent's
                 // terminal interface to make inner space for itself.
@@ -10060,8 +10079,13 @@
             const chatToggle = document.getElementById('chatRailToggle');
             if (!rail) return;
             const sync = () => {
-                rail.hidden = !((wsToggle && !wsToggle.hidden) || (chatToggle && !chatToggle.hidden));
+                // Empty session (no compound yet): no shared panels exist,
+                // so no right rail either — phantom is the only pane.
+                const hasCompound = !!window.__compoundId;
+                rail.hidden = !hasCompound ||
+                    !((wsToggle && !wsToggle.hidden) || (chatToggle && !chatToggle.hidden));
             };
+            window.__syncRightRail = sync;
             [wsToggle, chatToggle].forEach(t => {
                 if (t) new MutationObserver(sync).observe(t, { attributes: true, attributeFilter: ['hidden'] });
             });
