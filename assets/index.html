@@ -1874,6 +1874,7 @@
             min-height: 0;
         }
         #arenaPhantom.show { display: flex; }
+        #arenaPhantom .phantom-box { width: min(180px, 80%); }
         .phantom-box {
             width: min(220px, 34%);
             aspect-ratio: 16 / 10;
@@ -2176,9 +2177,9 @@
         .workspace.sibling-sharing[data-sibling-kind="world"] #terminal-container {
             display: block; flex: 0 0 clamp(240px, 30%, 420px); min-width: 220px;
         }
-        /* Sharing widths: chat/workspace give the center panes room. */
-        .workspace.sibling-sharing #thinkingPanel { width: min(300px, 26vw) !important; }
-        .workspace.sibling-sharing #workspacePanel { flex-basis: min(280px, 24vw) !important; }
+        /* Sharing widths: chat/workspace keep their normal widths in every
+           state (no !important overrides) — they must never resize/shift
+           when sibling sharing toggles or the phantom appears. */
         /* Child session inside its parent frame: inset spacing only (no
            border/radius; the drawing's CHILD SESSION caption is a hint). */
         .workspace.sibling-sharing #typstPanel,
