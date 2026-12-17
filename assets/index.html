@@ -306,6 +306,10 @@
             min-width: 0;
             display: flex;
             flex-direction: column;
+            /* Frameless window: native titlebar is transparent and content
+               is full-size, so reserve the traffic-light strip at top.
+               The strip shows the wallpaper and drags the window. */
+            padding-top: 28px;
         }
         .workspace-body {
             position: relative;

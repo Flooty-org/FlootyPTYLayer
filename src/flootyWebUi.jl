@@ -3223,6 +3223,87 @@ function installWorkspaceNativeDrag!(wv)
 end
 
 """
+    framelessEnabled() -> Bool
+
+Frameless window (transparent titlebar + full-size content) unless
+FLOOTY_FRAMELESS=0. macOS only.
+"""
+framelessEnabled() = Sys.isapple() &&
+    (get(ENV, "FLOOTY_FRAMELESS", "true") in ("1", "true"))
+
+"Apply frameless chrome setters to an NSWindow (safe at creation time)."
+function applyFramelessChrome!(win::Ptr{Cvoid})
+    win == C_NULL && return nothing
+    try
+        sel = s -> ccall(:sel_registerName, Ptr{Cvoid}, (Cstring,), s)
+        ccall(:objc_msgSend, Cvoid,
+              (Ptr{Cvoid}, Ptr{Cvoid}, Bool), win,
+              sel("setTitlebarAppearsTransparent:"), true)
+        # NSWindowTitleHidden = 1
+        ccall(:objc_msgSend, Cvoid,
+              (Ptr{Cvoid}, Ptr{Cvoid}, Int64), win, sel("setTitleVisibility:"), Int64(1))
+        ccall(:objc_msgSend, Cvoid,
+              (Ptr{Cvoid}, Ptr{Cvoid}, Bool), win,
+              sel("setMovableByWindowBackground:"), true)
+    catch err
+        @debug "flootyWebUi: applyFramelessChrome! failed" exception = err
+    end
+    return nothing
+end
+
+"""
+    _newFramelessNSWindow(width, height) -> Ptr{Cvoid}
+
+Bare NSWindow with FullSizeContentView in its styleMask FROM INIT
+(mutating styleMask after creation throws an uncatchable ObjC
+exception — measured crash). Pass as `unsafe_window_handle` so
+Webviews embeds its WKWebView; main thread only, like browserWindow.jl.
+"""
+function _newFramelessNSWindow(width::Int, height::Int)
+    cls = ccall(:objc_getClass, Ptr{Cvoid}, (Cstring,), "NSWindow")
+    alloc = ccall(:sel_registerName, Ptr{Cvoid}, (Cstring,), "alloc")
+    win = ccall(:objc_msgSend, Ptr{Cvoid}, (Ptr{Cvoid}, Ptr{Cvoid}), cls, alloc)
+    rect = Webviews.PlatformImpl.CGRect(0, 0, width, height)
+    sel = ccall(:sel_registerName, Ptr{Cvoid}, (Cstring,),
+                "initWithContentRect:styleMask:backing:defer:")
+    # titled|closable|miniaturizable|resizable|fullSizeContentView(1<<15;
+    # note 1<<14 is FullScreen — setting it crashes AppKit)
+    style = UInt64(1 | 2 | 4 | 8) | (UInt64(1) << 15)
+    win = ccall(:objc_msgSend, Ptr{Cvoid},
+                (Ptr{Cvoid}, Ptr{Cvoid}, Webviews.PlatformImpl.CGRect,
+                 UInt64, UInt64, Bool),
+                win, sel, rect, style, UInt64(2), false)
+    # Keep alive past close (Webviews' finalizer dereferences the handle).
+    ccall(:objc_msgSend, Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}, Bool),
+          win, ccall(:sel_registerName, Ptr{Cvoid}, (Cstring,),
+                     "setReleasedWhenClosed:"), false)
+    applyFramelessChrome!(win)
+    return win
+end
+
+"Create the main Webview, frameless when enabled and creation succeeds."
+function _newMainWebview(width::Int, height::Int, title::AbstractString)
+    if framelessEnabled()
+        try
+            win = _newFramelessNSWindow(width, height)
+            if win != C_NULL
+                return Webviews.Webview((width, height); title=title, debug=false,
+                                        unsafe_window_handle=win,
+                                        enable_webio=false, auto_terminate=true)
+            end
+        catch err
+            @debug "flootyWebUi: frameless window creation failed, using default" exception = err
+        end
+    end
+    wv = Webviews.Webview((width, height); title=title, debug=false,
+                          enable_webio=false, auto_terminate=true)
+    # Fallback chrome (no styleMask mutation — that throws post-creation):
+    # transparent titlebar + hidden title + background drag still apply.
+    framelessEnabled() && applyFramelessChrome!(Webviews.window_handle(wv))
+    return wv
+end
+
+"""
     openTerminalWindow(url; width=1280, height=860, title="Flooty Terminal")
 
 Open a NATIVE window (a WKWebView on macOS) showing `url`.
@@ -3242,8 +3323,7 @@ function openTerminalWindow(url::AbstractString; width::Int=1280, height::Int=86
     # WindowClosed (calls an undefined `_terminate`); patch it before the
     # window exists.
     ensureAppTerminatePolicy!()
-    wv = Webviews.Webview((width, height); title=title, debug=false,
-                          enable_webio=false, auto_terminate=true)
+    wv = _newMainWebview(width, height, title)
     # Our own delegate: windowWillClose: ends the event loop cleanly.
     installFlootyWindowDelegate!(wv)
     Webviews.navigate!(wv, String(url))
@@ -4346,11 +4426,7 @@ function launchTerminalUI(; cmd::Cmd = defaultTerminalCmd(),
     # page reads the port from /runtime.js, which the asset server serves.
     channelPort = start_channel_server!()
 
-    wv = Webviews.Webview((width, height);
-                          title = "Flooty Terminal",
-                          debug = false,
-                          enable_webio = false,
-                          auto_terminate = true)
+    wv = _newMainWebview(width, height, "Flooty Terminal")
     installFlootyWindowDelegate!(wv)
     registerTerminalBindings!(wv)
     terminalUiWebview[] = wv
