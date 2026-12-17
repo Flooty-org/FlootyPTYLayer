@@ -1025,7 +1025,7 @@ const WEBVIEW_HOOKS = Ref{Vector{Function}}(Function[])
 const DEFAULT_SETTINGS = Dict("blur" => 12, "gain" => 1.0, "scrim" => 0.55,
                               "saturation" => 1.1, "wallOpacity" => 1.0,
                               "uiOpacity" => 1.0, "grain" => 0.05,
-                              "defaultSessionType" => "chat")
+                              "defaultSessionType" => "")
 # In-memory settings cache so flootySettingsLoad never hits disk on the UI thread.
 const SETTINGS_CACHE = Ref{Union{Nothing,Dict{String,Any}}}(nothing)
 const SETTINGS_CACHE_LOCK = ReentrantLock()
@@ -1069,8 +1069,8 @@ end
 "Session type used for a new ROOT session (chat / terminal / editor / ...)."
 function defaultSessionType()::String
     settings = _settingsNow()
-    v = get(settings, "defaultSessionType", "chat")
-    return v isa AbstractString ? String(v) : "chat"
+    v = get(settings, "defaultSessionType", "")
+    return v isa AbstractString ? String(v) : ""
 end
 
 "Persist the root/MAIN session type choice."

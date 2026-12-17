@@ -10804,7 +10804,7 @@
 
         // ---- UI settings (wallpaper / grain), persisted via Julia bindings --
         // File-backed under ~/.flooty/settings.json (flootySettingsLoad/Save).
-        const SETTINGS_DEFAULTS = { blur: 12, gain: 1, scrim: 0.55, saturation: 1.1, wallOpacity: 1, uiOpacity: 1, grain: 0.05, defaultSessionType: 'chat' };
+        const SETTINGS_DEFAULTS = { blur: 12, gain: 1, scrim: 0.55, saturation: 1.1, wallOpacity: 1, uiOpacity: 1, grain: 0.05, defaultSessionType: '' };
         const SETTINGS_FIELDS = [
             ['setBlur', 'blur', 0],
             ['setGain', 'gain', 2],
@@ -10844,7 +10844,7 @@
                 if (label) label.textContent = settingsLabel(key, currentSettings[key], digits);
             }
             const typeSelect = document.getElementById('setDefaultSessionType');
-            if (typeSelect) typeSelect.value = (currentSettings.defaultSessionType === undefined || currentSettings.defaultSessionType === null) ? 'chat' : String(currentSettings.defaultSessionType);
+            if (typeSelect) typeSelect.value = (currentSettings.defaultSessionType === undefined || currentSettings.defaultSessionType === null) ? '' : String(currentSettings.defaultSessionType);
         }
 
         function saveUiSettings() {
@@ -10901,8 +10901,8 @@
             // Confirm against Julia (the settings load above can race binding
             // registration and fall back to JS defaults).
             callJulia('flootyDefaultSessionType', '{}')
-                .then(r => proceed(r && r.success ? String(r.kind) : (currentSettings.defaultSessionType || 'chat')))
-                .catch(() => proceed(currentSettings.defaultSessionType || 'chat'));
+                .then(r => proceed(r && r.success ? String(r.kind) : (currentSettings.defaultSessionType ?? '')))
+                .catch(() => proceed(currentSettings.defaultSessionType ?? ''));
         }
 
         function loadUiSettings() {
