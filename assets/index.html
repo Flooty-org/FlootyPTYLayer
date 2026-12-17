@@ -4558,6 +4558,25 @@
                            parent: pt ? (pt.juliaId || '') : null,
                            xterm: tid, parentTab: info.splitParent, info: info });
             }
+            // Explicit Empty > Compound nodes (Julia-owned): inserted so the
+            // tree map shows the real hierarchy. Root chat re-parents under
+            // the compound; phantom boxes skip these kinds (below).
+            if (window.__compoundId) {
+                out.unshift({ key: 'compound-' + window.__compoundId, kind: 'compound',
+                              name: 'Compound', sid: window.__compoundId,
+                              parent: window.__emptyId || null, info: { kind: 'compound' } });
+                if (window.__emptyId) {
+                    out.unshift({ key: 'empty-' + window.__emptyId, kind: 'empty',
+                                  name: 'Empty session', sid: window.__emptyId,
+                                  parent: null, info: { kind: 'empty' } });
+                }
+                for (const e of out) {
+                    if (!e.parent && e.kind === 'chat' && e.sid === CHAT_SESSION_ID)
+                        e.parent = window.__compoundId;
+                    else if (!e.parent && e.kind === 'terminal')
+                        e.parent = window.__compoundId;
+                }
+            }
             return out;
         }
 
@@ -4607,12 +4626,20 @@
                 if (url.includes('typst:')) return 'Y';
                 return 'B';
             }
+            if (e.kind === 'empty') return '∅';
+            if (e.kind === 'compound') return '▦';
             return e.kind === 'chat' ? 'C' : '?';
         }
 
         function activateEntry(e) {
             if (e.kind === 'browser') return activateBrowserTab(e.browser);
             if (e.kind === 'chat') return activateChatTab(e.chat);
+            if (e.kind === 'compound') {
+                const d = window.__driverId;
+                if (d && chatTabs[d]) return activateChatTab(d);
+                return undefined;
+            }
+            if (e.kind === 'empty') return undefined;
             if (e.kind === 'terminal') {
                 const tinfo = terminals[e.xterm];
                 const parentTid = (tinfo && e.parent)
@@ -4865,6 +4892,12 @@
             if (typeof applySplitLayout === 'function') applySplitLayout();
             renderTabRail();
             try { window.flootyWorkspaceRefresh && window.flootyWorkspaceRefresh(); } catch (_) {}
+            // Julia session hooks register asynchronously; a second refresh
+            // catches compound/empty ids created by first-launch parenting.
+            setTimeout(() => {
+                try { window.flootyWorkspaceRefresh && window.flootyWorkspaceRefresh(); } catch (_) {}
+                try { renderTabRail(); } catch (_) {}
+            }, 900);
         }
 
         function closeTerminal(terminalId) {
@@ -5784,7 +5817,8 @@
             const boxes = [];
             const seenSid = new Set();
             const pushEntry = e => {
-                if (!e || (e.sid && seenSid.has(e.sid))) return;
+                if (!e || e.kind === 'empty' || e.kind === 'compound') return;
+                if (e.sid && seenSid.has(e.sid)) return;
                 if (e.sid) seenSid.add(e.sid);
                 boxes.push(e);
             };
@@ -9522,6 +9556,9 @@
             }
             const applyLayout = state => {
                 if (!state || !state.success) return;
+                if (state.empty_id) window.__emptyId = state.empty_id;
+                if (state.compound_id) window.__compoundId = state.compound_id;
+                if (state.driver_session_id) window.__driverId = state.driver_session_id;
                 // Per-session layout is authoritative for which panes are
                 // visible; a deeper/compound child can fold its parent's
                 // terminal interface to make inner space for itself.
