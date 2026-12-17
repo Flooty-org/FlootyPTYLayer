@@ -311,6 +311,28 @@
                The strip shows the wallpaper and drags the window. */
             padding-top: 28px;
         }
+        #windowDragHandle {
+            display: none;
+            position: fixed;
+            top: 0; left: 50%;
+            transform: translateX(-50%);
+            width: 180px; height: 28px;
+            z-index: 55;
+            align-items: center; justify-content: center;
+            cursor: grab;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+        html[data-frameless="1"] #windowDragHandle { display: flex; }
+        #windowDragHandle::before {
+            content: '•••';
+            letter-spacing: 6px;
+            font-size: 11px;
+            color: rgba(255, 255, 255, 0.38);
+            pointer-events: none;
+        }
+        #windowDragHandle:hover::before { color: rgba(255, 255, 255, 0.75); }
+        #windowDragHandle:active { cursor: grabbing; }
         .workspace-body {
             position: relative;
             flex: 1;
@@ -2956,6 +2978,10 @@
     </div>
 
     <div id="appBackground"><div id="grain"></div></div>
+
+    <!-- Frameless window drag handle (top-center; native interception in
+         flootyWebUi.jl turns mousedowns here into window drags). -->
+    <div id="windowDragHandle" title="Drag to move window" aria-hidden="true"></div>
 
     <!-- UI settings: wallpaper + film grain, persisted to ~/.flooty/settings.json -->
     <div id="settingsPanel" class="settings-panel" hidden>

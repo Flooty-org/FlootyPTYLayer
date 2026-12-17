@@ -3265,6 +3265,87 @@ function applyFramelessChrome!(win::Ptr{Cvoid})
     return nothing
 end
 
+# Window drag handle: swizzled sendEvent: intercepts LeftMouseDown in the
+# top-center handle rect and hands it to -[NSWindow performDragWithEvent:]
+# (the canonical custom-titlebar recipe; WKWebView has no app-region drag).
+# All other events chain to the original IMP untouched.
+const _dragOrigImp = Ref{Ptr{Cvoid}}(C_NULL)
+const _dragWindow = Ref{Ptr{Cvoid}}(C_NULL)
+const _dragInstalled = Ref(false)
+
+function _flootyDragSendEvent(_self::Ptr{Cvoid}, _cmd::Ptr{Cvoid}, ev::Ptr{Cvoid})
+    win = _dragWindow[]
+    proceed = true
+    if win != C_NULL && ev != C_NULL
+        try
+            sel = s -> ccall(:sel_registerName, Ptr{Cvoid}, (Cstring,), s)
+            t = ccall(:objc_msgSend, Clong, (Ptr{Cvoid}, Ptr{Cvoid}), ev, sel("type"))
+            if t == 1  # NSEventTypeLeftMouseDown
+                evWin = ccall(:objc_msgSend, Ptr{Cvoid},
+                              (Ptr{Cvoid}, Ptr{Cvoid}), ev, sel("window"))
+                if evWin == win
+                    loc = ccall(:objc_msgSend, NTuple{2, Float64},
+                                (Ptr{Cvoid}, Ptr{Cvoid}), ev, sel("locationInWindow"))
+                    fr = ccall(:objc_msgSend, Webviews.PlatformImpl.CGRect,
+                               (Ptr{Cvoid}, Ptr{Cvoid}), win, sel("frame"))
+                    W = fr.size.width
+                    H = fr.size.height
+                    # Handle: top-center 180pt; band covers titled (28px
+                    # titlebar + 28px handle) and frameless (28px) alike.
+                    if abs(loc[1] - W / 2) <= 90 && loc[2] > H - 56
+                        selP = sel("performDragWithEvent:")
+                        can = ccall(:objc_msgSend, Bool,
+                                    (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),
+                                    win, sel("respondsToSelector:"), selP)
+                        if can
+                            ccall(:objc_msgSend, Cvoid,
+                                  (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),
+                                  win, selP, ev)
+                            proceed = false
+                        end
+                    end
+                end
+            end
+        catch
+        end
+    end
+    if proceed
+        imp = _dragOrigImp[]
+        imp != C_NULL && ccall(imp, Cvoid,
+                               (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),
+                               _self, _cmd, ev)
+    end
+    return nothing
+end
+
+"Install the drag-handle sendEvent: swizzle once (macOS, frameless only)."
+function installWindowDragHandle!(wv)
+    Sys.isapple() || return nothing
+    _dragInstalled[] && return nothing
+    win = try
+        Webviews.window_handle(wv)::Ptr{Cvoid}
+    catch
+        return nothing
+    end
+    win == C_NULL && return nothing
+    cls = ccall(:objc_getClass, Ptr{Cvoid}, (Cstring,), "NSApplication")
+    cls == C_NULL && return nothing
+    sel = ccall(:sel_registerName, Ptr{Cvoid}, (Cstring,), "sendEvent:")
+    method = ccall(:class_getInstanceMethod, Ptr{Cvoid},
+                   (Ptr{Cvoid}, Ptr{Cvoid}), cls, sel)
+    method == C_NULL && return nothing
+    orig = ccall(:method_getImplementation, Ptr{Cvoid}, (Ptr{Cvoid},), method)
+    newImp = @cfunction(_flootyDragSendEvent, Cvoid,
+                        (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))
+    ccall(:method_setImplementation, Ptr{Cvoid}, (Ptr{Cvoid}, Ptr{Cvoid}),
+          method, newImp)
+    _dragOrigImp[] = orig
+    _dragWindow[] = win
+    _dragInstalled[] = true
+    @debug "flootyWebUi: window drag-handle installed"
+    return nothing
+end
+
 "Create the main Webview; frameless chrome applied post-construction."
 function _newMainWebview(width::Int, height::Int, title::AbstractString)
     wv = Webviews.Webview((width, height); title=title, debug=false,
@@ -3274,6 +3355,15 @@ function _newMainWebview(width::Int, height::Int, title::AbstractString)
             applyFramelessChrome!(Webviews.window_handle(wv))
         catch err
             @debug "flootyWebUi: frameless chrome failed" exception = err
+        end
+        try
+            installWindowDragHandle!(wv)
+        catch err
+            @debug "flootyWebUi: window drag handle install failed" exception = err
+        end
+        try
+            Webviews.init!(wv, "document.documentElement.dataset.frameless = '1';")
+        catch
         end
     end
     return wv
