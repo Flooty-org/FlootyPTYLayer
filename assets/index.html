@@ -4612,26 +4612,9 @@
                 el.onclick = function () { activateEntry(r); };
                 rail.appendChild(el);
             }
-            const mapBtn = document.createElement('div');
-            mapBtn.className = 'root-icon tree-map-btn';
-            mapBtn.id = 'treeMapBtn';
-            mapBtn.title = 'Session tree (Ctrl+Shift+O)';
-            mapBtn.textContent = '☰';
-            mapBtn.onclick = function (e) {
-                e.stopPropagation();
-                toggleTreeMap();
-            };
-            rail.appendChild(mapBtn);
-            const settingsBtn = document.createElement('div');
-            settingsBtn.className = 'root-icon settings-btn';
-            settingsBtn.id = 'settingsBtn';
-            settingsBtn.title = 'Settings (Ctrl+,)';
-            settingsBtn.textContent = '⚙';
-            settingsBtn.onclick = function (e) {
-                e.stopPropagation();
-                toggleSettingsPanel();
-            };
-            rail.appendChild(settingsBtn);
+            // No tree-map/settings buttons on the rail (design: rail =
+            // session segments only). Tree map: Ctrl+Shift+O; Settings:
+            // Ctrl+, or the session dial's Settings item.
             return undefined;
         }
 
