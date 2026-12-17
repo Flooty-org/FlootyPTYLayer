@@ -1855,6 +1855,25 @@
             padding: 24px;
         }
         #phantomLayout[hidden] { display: none; }
+        /* Phantom owns the center: hide the empty terminal container so no
+           sliver remains beside it and chat/workspace stay docked right. */
+        .workspace.phantom-active #terminal-container { display: none !important; }
+        /* Arena phantom: occupies the split column inside a child frame
+           when all its split children are folded. */
+        #arenaPhantom {
+            grid-column: 2;
+            grid-row: 1 / -1;
+            display: none;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            flex-wrap: wrap;
+            gap: 12px;
+            padding: 18px;
+            min-width: 0;
+            min-height: 0;
+        }
+        #arenaPhantom.show { display: flex; }
         .phantom-box {
             width: min(220px, 34%);
             aspect-ratio: 16 / 10;
@@ -4090,6 +4109,57 @@
                     if (i > 0) el.classList.add('split-child-second');
                 });
             }
+            // Arena phantom: all split children folded -> phantom occupies
+            // the vacated right column (inside the child frame), instead of
+            // leaving an empty slot while panels shift around it.
+            {
+                let ap = container.querySelector(':scope > #arenaPhantom');
+                if (!ap) {
+                    ap = document.createElement('div');
+                    ap.id = 'arenaPhantom';
+                    container.appendChild(ap);
+                }
+                const kidsVisible = kids.some(tid => !foldedPanes.has(terminalFoldKey(tid)));
+                const showArena = showsSplit && kids.length > 0 && !kidsVisible;
+                ap.classList.toggle('show', showArena);
+                if (showArena) {
+                    ap.textContent = '';
+                    const at = document.createElement('div');
+                    at.className = 'phantom-title';
+                    at.textContent = 'SIBLING SESSIONS';
+                    ap.appendChild(at);
+                    for (const tid of kids) {
+                        const ki = terminals[tid];
+                        if (!ki) continue;
+                        const b = document.createElement('button');
+                        b.type = 'button';
+                        b.className = 'phantom-box';
+                        b.title = (ki.name || tid) + ' — click to unfold';
+                        const g = document.createElement('span');
+                        g.className = 'phantom-glyph';
+                        g.innerHTML = paneIcon('terminal');
+                        const l = document.createElement('span');
+                        l.textContent = ki.name || tid;
+                        b.appendChild(g);
+                        b.appendChild(l);
+                        b.addEventListener('click', () => unfoldPaneExclusive(terminalFoldKey(tid)));
+                        ap.appendChild(b);
+                    }
+                    const add = document.createElement('button');
+                    add.type = 'button';
+                    add.className = 'phantom-box phantom-add';
+                    add.title = 'Add a sibling session here';
+                    const ag = document.createElement('span');
+                    ag.className = 'phantom-glyph';
+                    ag.textContent = '+';
+                    const al = document.createElement('span');
+                    al.textContent = 'New sibling';
+                    add.appendChild(ag);
+                    add.appendChild(al);
+                    add.addEventListener('click', () => { splitTerminal('vertical', { parentId: parentId }); });
+                    ap.appendChild(add);
+                }
+            }
             const ids = [activeTerminalId].concat(kids);
             const fit = (id) => {
                 const info = terminals[id];
@@ -5690,6 +5760,8 @@
             const emptyContainer = document.documentElement.dataset.emptyContainer === '1';
             const show = !anyCenterVisible && (foldedPanes.size > 0 || emptyContainer);
             el.hidden = !show;
+            const wsEl = document.querySelector('.workspace');
+            wsEl && wsEl.classList.toggle('phantom-active', show);
             if (!show) { el.textContent = ''; return; }
             el.textContent = '';
             const title = document.createElement('div');
@@ -5853,6 +5925,8 @@
                     t && setTimeout(() => { try { t.fitAddon.fit(); } catch (_) {} }, 0);
                 }
                 syncSiblingFoldRail();
+                // Arena phantom visibility lives in applySplitLayout.
+                try { if (typeof applySplitLayout === 'function') applySplitLayout(); } catch (_) {}
                 return;
             }
             const kind = key;
