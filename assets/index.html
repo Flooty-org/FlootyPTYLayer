@@ -509,15 +509,17 @@
         }
         .terminal-tabs {
             flex: none;
-            /* Fit the square icon + its horizontal padding instead of a fixed
-               text-rail width. */
-            width: max-content;
+            /* Left rail mirrors the RIGHT rail exactly: 30px flex-column
+               stack of full-height segments, border-right like the right
+               rail's border-left. Visibility is gated by #terminal-tabs
+               .has-folds below (hidden when no sibling panes exist). */
+            width: 30px;
             min-width: 0;
             display: flex;
             flex-direction: column;
-            align-items: center;
-            gap: 4px;
-            padding: 6px 4px;
+            align-items: stretch;
+            gap: 0;
+            padding: 0;
             overflow-y: auto;
             overflow-x: hidden;
             border-right: 1px solid rgba(255, 255, 255, 0.1);
@@ -1029,10 +1031,12 @@
             background: transparent;
             color: rgba(255, 255, 255, 0.8);
             font-size: 12px;
-            transition: width 0.2s ease, padding 0.2s ease;
+            transition: width 0.2s ease, opacity 0.2s ease, padding 0.2s ease;
         }
         .workspace-sidebar.closed {
             width: 0 !important;
+            opacity: 0;
+            pointer-events: none;
             border-left: none;
         }
         .workspace-sidebar[hidden] { display: none !important; }
@@ -1090,7 +1094,14 @@
         .chat-rail-toggle:hover { color: rgba(255, 255, 255, 0.92); background: rgba(255, 255, 255, 0.06); }
         .chat-rail-toggle:focus-visible { outline: 1px solid rgba(255, 255, 255, 0.35); outline-offset: -2px; }
         .chat-rail-toggle[hidden] { display: none; }
-        .thinking-panel.closed { display: none !important; }
+        .thinking-panel.closed {
+            width: 0 !important;
+            flex-grow: 0 !important;
+            min-width: 0 !important;
+            opacity: 0;
+            pointer-events: none;
+            border-left-color: transparent;
+        }
         #chatResizer[hidden] { display: none !important; }
         .chat-stream-tabs-close { margin-left: auto; align-self: center; }
         .chat-stream-tabs-close { width: 22px; height: 22px; border: 0; border-radius: 5px; background: transparent; color: rgba(255,255,255,0.4); cursor: pointer; font-size: 13px; line-height: 1; }
@@ -1828,6 +1839,9 @@
             background: transparent;
             position: relative;
             z-index: 40;
+            touch-action: none;
+            user-select: none;
+            -webkit-user-select: none;
         }
         .sibling-resizer::after {
             content: '';
@@ -1900,19 +1914,15 @@
             color: rgba(233,240,255,0.55);
         }
         .phantom-box.phantom-add { border-style: solid; border-color: rgba(177,140,255,0.35); }
-        /* Left rail (like the right rail): one segment per existing sibling
-           pane; click toggles ONLY that pane — multiple panes can be open
-           at once. */
+        /* Left rail mirrors the RIGHT rail exactly: same 30px stacked
+           segments, same muted-to-white hover, no open tint. One segment
+           per existing sibling pane; click toggles ONLY that pane. */
         .sibling-fold-rail {
             flex: none;
-            width: 36px;
+            width: 30px;
             display: flex;
             flex-direction: column;
-            align-items: center;
-            gap: 4px;
-            padding-top: 8px;
-            border-right: 1px solid rgba(255,255,255,0.08);
-            background: rgba(16,18,24,0.55);
+            border-right: 1px solid rgba(255,255,255,0.1);
         }
         .sibling-fold-rail[hidden] { display: none; }
         /* Folded sibling tabs share the MAIN left rail (no second column). */
@@ -1921,24 +1931,33 @@
         /* The left rail shows whenever sibling panes exist (like the right
            rail for shared panels); segments toggle their pane. */
         #terminal-tabs { display: none; }
-        #terminal-tabs.has-folds { display: flex; }
+        #terminal-tabs.has-folds { display: flex; width: 30px; flex-direction: column; border-right: 1px solid rgba(255,255,255,0.1); }
         .sibling-fold-seg {
             flex: 1 1 auto;
-            min-height: 48px;
             width: 100%;
+            border: none;
+            border-top: 1px solid rgba(255,255,255,0.12);
+            background: transparent;
+            color: rgba(255,255,255,0.4);
+            font-size: 10px;
+            font-weight: 700;
+            letter-spacing: 0.18em;
+            /* Like .right-fold-rail > button: the BUTTON is horizontal-tb
+               flex column; only .fold-seg-label inside is vertical. */
+            writing-mode: horizontal-tb;
+            cursor: pointer;
+            transition: color 0.2s ease, background 0.2s ease;
             display: flex;
             flex-direction: column;
             align-items: center;
             justify-content: center;
+            padding-top: 10px;
             gap: 8px;
-            color: rgba(255,255,255,0.55);
-            background: transparent;
-            border: none;
-            border-top: 1px solid rgba(255,255,255,0.12);
-            cursor: pointer;
-            padding: 10px 0;
         }
-        .sibling-fold-seg.open { color: rgba(177,140,255,0.95); background: rgba(177,140,255,0.14); }
+        .sibling-fold-seg:first-child { border-top: none; }
+        /* Open panes: same white emphasis as the right rail's hover state.
+           Folded segments stay muted/dim (they are the ones to click open). */
+        .sibling-fold-seg.open { color: rgba(255,255,255,0.92); background: rgba(255,255,255,0.06); }
         .sibling-fold-seg.folded { opacity: 0.55; }
         .fold-seg-icon { font-size: 13px; line-height: 1; writing-mode: horizontal-tb; }
         .fold-seg-icon svg { width: 16px; height: 16px; display: block; }
@@ -1951,7 +1970,8 @@
             letter-spacing: 0.18em;
         }
         /* many folded panes: shorter segments, labels stay (no rail icons) */
-        .sibling-fold-seg:hover { color: #fff; background: rgba(177,140,255,0.18); }
+        .sibling-fold-seg:hover { color: rgba(255,255,255,0.92); background: rgba(255,255,255,0.06); }
+        .sibling-fold-seg:focus-visible { outline: 1px solid rgba(255,255,255,0.35); outline-offset: -2px; }
         .sibling-fold-label {
             writing-mode: vertical-rl;
             text-orientation: mixed;
@@ -1972,17 +1992,30 @@
             font-size: 12px;
             cursor: pointer;
         }
-        .sibling-fold-tab:hover { background: rgba(177,140,255,0.25); color: #fff; }
+        .sibling-fold-tab:hover { background: rgba(255,255,255,0.06); color: rgba(255,255,255,0.92); }
+        /* Folded panes collapse to zero width with a slide (no display:none,
+           so the transition runs); the phantom takes over once fully folded. */
         .workspace.pane-folded-terminal #terminal-container,
         .workspace.pane-folded-editor #typstPanel,
         .workspace.pane-folded-browser #browserPanel,
         .workspace.pane-folded-pdf #pdfPanel,
         .workspace.pane-folded-world #worldPanel,
-        .workspace.pane-folded-filetree #fileTreePanel { display: none !important; }
+        .workspace.pane-folded-filetree #fileTreePanel {
+            max-width: 0 !important;
+            min-width: 0 !important;
+            margin: 0 !important;
+            border-width: 0 !important;
+            opacity: 0 !important;
+            pointer-events: none !important;
+        }
         /* Terminals fold PER PANEL ('is-folded' on the panel itself); the
-           whole container hides only when every terminal panel is folded
-           (.pane-folded-terminal above). */
-        .terminal-panel.is-folded { display: none !important; }
+           whole container collapses only when every terminal panel is
+           folded (.pane-folded-terminal above). */
+        .terminal-panel.is-folded {
+            opacity: 0 !important;
+            transform: translateX(-14px);
+            pointer-events: none;
+        }
         /* Child terminal nested in its parent's frame: inset outline only
            (the drawing's CHILD SESSION caption is a hint, not presented).
            Non-split: absolute inset inside the (relative) container. Split
@@ -2040,6 +2073,12 @@
         .pane-fold-handle.right-edge { left: auto; right: 0; border-radius: 6px 0 0 6px; border-left: 1px solid rgba(255,255,255,0.16); border-right: none; }
         #terminal-container, #typstPanel, #browserPanel, #pdfPanel, .world-panel,
         #fileTreePanel, #thinkingPanel, #workspacePanel { position: relative; }
+        #terminal-container, #typstPanel, #browserPanel, #pdfPanel, #worldPanel, #fileTreePanel {
+            max-width: 100%;
+            transition: max-width 0.2s ease, flex-grow 0.2s ease, flex-basis 0.2s ease,
+                margin 0.2s ease, opacity 0.2s ease, border-width 0.2s ease;
+        }
+        .terminal-panel { transition: opacity 0.2s ease, transform 0.2s ease; }
         .status-toggle-btn {
             background: transparent;
             border: 1px solid rgba(255,255,255,0.18);
@@ -2145,7 +2184,15 @@
         .workspace.pdf-focus #terminal-container { display: none; }
         .workspace.pdf-focus #chatResizer { display: block; }
         .workspace.pdf-focus #pdfPanel { display: flex; }
-        .typst-panel { flex: 1; min-width: 0; display: none; overflow: hidden; }
+        .typst-panel { flex: 1; min-width: 0; display: none; overflow: hidden; position: relative; }
+        .typst-panel-close {
+            position: absolute; top: 2px; right: 2px; z-index: 60;
+            flex: none; padding: 0;
+            width: 22px; height: 22px; border: 0; border-radius: 5px;
+            background: rgba(20,21,26,0.72); color: rgba(255,255,255,0.75);
+            font-size: 14px; line-height: 1; cursor: pointer;
+        }
+        .typst-panel-close:hover { color: #fff; background: rgba(60,60,66,0.92); }
         .typst-panel.editor-only #typstPdfHost { display: none; }
         .typst-panel.editor-only #typstEditorHost { flex: 1; }
         .workspace.typst-focus #terminal-container { display: none; }
@@ -2260,6 +2307,7 @@
         #thinkingPanel {
             flex: none;                       /* the third column of the workspace */
             width: var(--chat-width, 340px);
+            transition: width 0.2s ease, opacity 0.2s ease, margin 0.2s ease;
             min-height: 0;
             display: flex;
             flex-direction: column;
@@ -3061,7 +3109,7 @@
          (the first instruction, the split button, or the agent's newTerminal). -->
     <div class="workspace chat-only">
         <!-- Compact ROOT session rail: square icons, a busy dot, no tree. -->
-        <div class="terminal-tabs" id="terminal-tabs">
+        <div class="terminal-tabs sibling-fold-rail" id="terminal-tabs" aria-label="Sibling panes">
             <!-- icons are added dynamically -->
         </div>
         <div class="workspace-main">
@@ -3109,6 +3157,7 @@
                     <div id="pdfLayerHost"></div>
                 </div>
                 <section id="typstPanel" class="typst-panel" hidden aria-label="Typst workspace">
+                    <button type="button" id="typstPanelClose" class="typst-panel-close" title="Close editor pane" aria-label="Close editor pane">×</button>
                     <div id="typstEditorHost"></div>
                     <div id="typstResizer" title="Drag to resize editor / PDF"></div>
                     <div id="typstPdfHost"></div>
@@ -3795,6 +3844,7 @@
                 if (!panel) return;
                 dragging = true;
                 startX = e.clientX;
+                panel.style.transition = 'none';
                 startW = panel.getBoundingClientRect().width;
                 grip.classList.add('dragging');
                 try { grip.setPointerCapture(e.pointerId); } catch (err) {}
@@ -3810,7 +3860,10 @@
                 dragging = false;
                 grip.classList.remove('dragging');
                 const panel = document.getElementById('thinkingPanel');
-                panel && setChatWidth(panel.getBoundingClientRect().width, true);
+                if (panel) {
+                    setChatWidth(panel.getBoundingClientRect().width, true);
+                    panel.style.transition = '';
+                }
                 try { grip.releasePointerCapture(e.pointerId); } catch (err) {}
             };
             grip.addEventListener('pointerup', stop);
@@ -3877,12 +3930,13 @@
             const clamp = w => Math.max(180, Math.min(560, Math.round(w)));
             try {
                 const saved = parseInt(localStorage.getItem(KEY) || '0', 10);
-                if (saved > 0) { ws.style.setProperty('flex-basis', clamp(saved) + 'px', 'important'); ws.style.width = clamp(saved) + 'px'; }
+                if (saved > 0) ws.style.width = clamp(saved) + 'px';
             } catch (err) {}
             let dragging = false, startX = 0, startW = 0;
             grip.addEventListener('pointerdown', (e) => {
                 dragging = true;
                 startX = e.clientX;
+                ws.style.transition = 'none';
                 startW = ws.getBoundingClientRect().width;
                 grip.classList.add('dragging');
                 try { grip.setPointerCapture(e.pointerId); } catch (err) {}
@@ -3892,20 +3946,19 @@
                 if (!dragging) return;
                 // dragging left grows the panel (it is on the right)
                 const nw = clamp(startW + (startX - e.clientX));
-                ws.style.setProperty('flex-basis', nw + 'px', 'important');
                 ws.style.width = nw + 'px';
             });
             const stop = (e) => {
                 if (!dragging) return;
                 dragging = false;
                 grip.classList.remove('dragging');
+                ws.style.transition = '';
                 try { localStorage.setItem(KEY, String(Math.round(ws.getBoundingClientRect().width))); } catch (err) {}
                 try { grip.releasePointerCapture(e.pointerId); } catch (err) {}
             };
             grip.addEventListener('pointerup', stop);
             grip.addEventListener('pointercancel', stop);
             grip.addEventListener('dblclick', () => {
-                ws.style.setProperty('flex-basis', '330px', 'important');
                 ws.style.width = '330px';
                 try { localStorage.removeItem(KEY); } catch (err) {}
             });
@@ -4846,13 +4899,43 @@
                     }
                 } catch (e) {}
             }, 0);
+            // Editor preservation: switching to a terminal must NEVER
+            // deactivate/unmount the editor (that hid its layer section and
+            // cleared the current tab/session association, so a later
+            // unfold remounted a blank document). If an editor tab exists,
+            // keep its session mounted: visible beside the terminal when
+            // sibling-sharing and unfolded, otherwise hidden (folded/sole
+            // pane) with its tab/session cached for restore on unfold.
+            const _wsPre = document.querySelector('.workspace');
+            const _savedTypstTabId = findLastEditorTabId();
+            const _savedInfo = _savedTypstTabId ? browserTabs[_savedTypstTabId] : null;
+            const _editorSharing = !!(_wsPre && _savedInfo &&
+                (_wsPre.classList.contains('editor-sharing') ||
+                 (_wsPre.classList.contains('sibling-sharing') &&
+                  (_wsPre.dataset.siblingKind === 'editor' || _wsPre.dataset.siblingKind === 'typst'))));
+            const _editorFolded = foldedPanes.has('editor');
             activeChatId = null;
-            activeBrowserId = null;
+            activeBrowserId = (_editorSharing && !_editorFolded) ? _savedTypstTabId : null;
             activeSplitId = null;
             const _ws = document.querySelector('.workspace');
             _ws && _ws.classList.remove('chat-focus');
             _ws && _ws.classList.remove('browser-focus');
-            deactivatePdfPane();
+            if (_savedInfo) {
+                rememberEditorTab(_savedTypstTabId);
+                window.currentTypstTabId = _savedTypstTabId;
+                window.currentEditorSessionId = resolveEditorSessionId(_savedInfo, _savedTypstTabId);
+                const _tp = document.getElementById('typstPanel');
+                if (_tp) _tp.hidden = (_editorFolded || !_editorSharing);
+                _ws && _ws.classList.remove('typst-focus');
+                if (!_editorSharing) {
+                    const _pp = document.getElementById('pdfPanel');
+                    const _bp = document.getElementById('browserPanel');
+                    if (_pp) _pp.hidden = true;
+                    if (_bp) _bp.hidden = true;
+                }
+            } else {
+                deactivatePdfPane();
+            }
             document.querySelectorAll('.chat-tab').forEach(tab => {
                 tab.classList.remove('active');
             });
@@ -5235,10 +5318,23 @@
                     }
                 }
                 const wsEl = document.querySelector('.workspace');
-                if (wsEl && (activeBrowserId === id || (browserTabs[id] && (String(browserTabs[id].url || '').startsWith('editor:') || String(browserTabs[id].url || '').includes('typst:'))))) {
+                const _remInfo = browserTabs[id];
+                const _isEditorRem = isEditorTabInfo(_remInfo) ||
+                    String(window.__lastEditorTabId || '') === String(id) ||
+                    String(window.currentTypstTabId || '') === String(id);
+                if (wsEl && (activeBrowserId === id || _isEditorRem)) {
                     foldedPanes.delete('editor');
                     wsEl.classList.remove('pane-folded-editor');
                     clearSiblingSharing();
+                }
+                if (_isEditorRem) {
+                    // Explicit removal destroys the cached association and
+                    // the layer instance (unlike fold/hide, which preserve).
+                    const _sid = (String(window.__lastEditorTabId || '') === String(id) && window.__lastEditorSessionId)
+                        ? String(window.__lastEditorSessionId)
+                        : resolveEditorSessionId(_remInfo, id);
+                    forgetEditorTab(id, _sid);
+                    destroyEditorSession(_sid);
                 }
             } catch (e) {}
             if (chatTabs[id]) {
@@ -5267,11 +5363,14 @@
             activeTerminalId = null;
             activeChatId = null;
             activeBrowserId = null;
+            // A surviving terminal owns the center pane; the chat rail is a
+            // sidebar, so never fall back into chat-focus while a terminal
+            // still exists (e.g. closing the editor pane reveals the terminal).
+            const tid = Object.keys(terminals)[0];
+            if (tid) { switchToTerminal(tid); return; }
             const cid = (CHAT_SESSION_ID && chatTabs[CHAT_SESSION_ID]) ? CHAT_SESSION_ID
                        : Object.keys(chatTabs)[0];
             if (cid) { activateChatTab(cid); return; }
-            const tid = Object.keys(terminals)[0];
-            if (tid) { switchToTerminal(tid); return; }
             const bid = Object.keys(browserTabs)[0];
             if (bid) { activateBrowserTab(bid); return; }
             // Chat-only again: the root conversation, no terminal.
@@ -5323,6 +5422,11 @@
                 return;
             }
             if (activeBrowserId && browserTabs[activeBrowserId]) {
+                const _u = String(browserTabs[activeBrowserId].url || '');
+                if (_u.startsWith('editor:') || _u.includes('typst:')) {
+                    closeEditorPane();
+                    return;
+                }
                 // Browser close is not wired yet; never close a stale terminal.
                 return;
             }
@@ -5575,7 +5679,10 @@
         let sharedSiblingHostInfo = null;
         let sharedSiblingHostPaneId = null;
         let siblingHostEl = null;
+        let siblingPanelEl = null;
         let siblingHostPrevFlex = '';
+        let siblingHostPrevFlexBasis = '';
+        let siblingHostPrevWidth = '';
         let siblingHostPrevMinW = '';
         function findSurfaceHost(info) {
             const pid = String((info && (info.parent || info.parentSession)) || '');
@@ -5637,8 +5744,9 @@
                 const el = document.getElementById(host.paneId);
                 el && el.classList.add('active');
             }
-            installSiblingResizer(hostPanelElement(host));
+            installSiblingResizer(effectiveHostPanelElement(hostPanelElement(host), sk), siblingPanelElement(sk));
             syncSiblingResizerVisibility();
+            setTimeout(syncSiblingResizerVisibility, 60);
         }
         function clearSiblingSharing() {
             const grip = document.getElementById('siblingResizer');
@@ -5672,60 +5780,159 @@
         // The host's center pane element (the one the sibling handle resizes).
         function hostPanelElement(host) {
             if (!host) return null;
-            switch (host.kind) {
+            return hostPanelElementByKind(host.kind);
+        }
+        // Compound-parented siblings resolve their host to the DRIVER
+        // (usually chat), whose panel is a right-rail singleton — but the
+        // visible CENTER host pane beside them is the terminal arena.
+        // Fall back to it so the sibling resizer has a real host pane.
+        function effectiveHostPanelElement(primaryEl, siblingKind) {
+            if (primaryEl) return primaryEl;
+            const centerKinds = ['editor', 'typst', 'browser', 'pdf', 'world', 'filetree'];
+            if (!centerKinds.includes(String(siblingKind || ''))) return null;
+            const tc = document.getElementById('terminal-container');
+            if (!tc) return null;
+            const anyActive = Object.values(terminals || {}).some(t => t && !t.exited);
+            return (anyActive || visibleEl(tc)) ? tc : null;
+        }
+        function hostPanelElementByKind(kind) {
+            switch (kind) {
                 case 'terminal': return document.getElementById('terminal-container');
                 case 'editor': case 'typst': return document.getElementById('typstPanel');
                 case 'browser': return document.getElementById('browserPanel');
                 case 'pdf': return document.getElementById('pdfPanel');
                 case 'world': return document.getElementById('worldPanel');
+                case 'filetree': return document.getElementById('fileTreePanel');
                 default: return null; // chat host: chatResizer already handles its border
             }
         }
+        // The sibling's center pane element for a sibling kind. Chat and
+        // workspace siblings fold to the right rail and are resized by
+        // #chatResizer/#wsResizer, never by the sibling grip.
+        function siblingPanelElement(kind) {
+            switch (kind) {
+                case 'editor': case 'typst': return document.getElementById('typstPanel');
+                case 'browser': return document.getElementById('browserPanel');
+                case 'pdf': return document.getElementById('pdfPanel');
+                case 'world': return document.getElementById('worldPanel');
+                case 'filetree': return document.getElementById('fileTreePanel');
+                case 'terminal': return document.getElementById('terminal-container');
+                default: return null;
+            }
+        }
+        // Put the grip on the host|sibling boundary regardless of DOM order:
+        // immediately before whichever of the two panes comes later in the
+        // document. Host and sibling need not be DOM-adjacent (hidden center
+        // panels between them take no space), and the sibling may precede
+        // the host (e.g. fileTreePanel / terminal-container).
+        function placeSiblingResizerGrip(grip, hostEl, siblingEl) {
+            if (!grip || !hostEl || !siblingEl || hostEl === siblingEl) return;
+            const later = (hostEl.compareDocumentPosition(siblingEl) &
+                Node.DOCUMENT_POSITION_FOLLOWING) ? siblingEl : hostEl;
+            if (!later.parentNode) return;
+            if (grip.parentNode === later.parentNode &&
+                grip.nextElementSibling === later) return;
+            later.before(grip);
+        }
+        // Re-apply the host's pre-install inline flex values (double-click
+        // reset) WITHOUT dropping the host/snapshot bookkeeping.
+        function applySiblingHostPrevFlex() {
+            if (!siblingHostEl) return;
+            siblingHostEl.style.flex = siblingHostPrevFlex;
+            siblingHostEl.style.flexBasis = siblingHostPrevFlexBasis;
+            siblingHostEl.style.width = siblingHostPrevWidth;
+            siblingHostEl.style.minWidth = siblingHostPrevMinW;
+        }
         function restoreSiblingHostFlex() {
             if (siblingHostEl) {
-                siblingHostEl.style.flex = siblingHostPrevFlex;
-                siblingHostEl.style.minWidth = siblingHostPrevMinW;
+                applySiblingHostPrevFlex();
                 siblingHostEl = null;
+                siblingPanelEl = null;
                 siblingHostPrevFlex = '';
+                siblingHostPrevFlexBasis = '';
+                siblingHostPrevWidth = '';
                 siblingHostPrevMinW = '';
             }
         }
-        // Place (once) the drag handle immediately right of the host pane;
-        // dragging it resizes the HOST (folded rail <-> sharing width) while
-        // the sibling panel keeps the remaining inner space.
-        function installSiblingResizer(hostEl) {
+        // Place (once) the drag handle on the host|sibling boundary;
+        // dragging it resizes the HOST (inline flex-basis) while the
+        // sibling panel keeps the remaining inner space. The grip element
+        // is REUSED across installs (listeners read the current host from
+        // module state) and repositioned before the later of the pair, so
+        // it stays between the panes regardless of DOM order or of hidden
+        // center panels in between. Reinstalling for the SAME host keeps
+        // the pre-drag snapshot and the dragged inline width, so a resize
+        // persists for the session and double-click resets to the CSS
+        // sharing width captured before the first drag.
+        function installSiblingResizer(hostEl, siblingEl) {
             if (!hostEl || !hostEl.parentNode) return;
-            let grip = document.getElementById('siblingResizer');
-            if (grip && grip.previousElementSibling === hostEl) return;
-            if (grip) grip.remove();
-            restoreSiblingHostFlex();
-            siblingHostEl = hostEl;
-            siblingHostPrevFlex = hostEl.style.flex;
-            siblingHostPrevMinW = hostEl.style.minWidth;
-            grip = document.createElement('div');
-            grip.id = 'siblingResizer';
-            grip.className = 'sibling-resizer';
-            grip.title = 'Drag to resize panes';
-            hostEl.after(grip);
-            let dragging = false, startX = 0, startW = 0;
-            grip.addEventListener('pointerdown', e => {
-                dragging = true; startX = e.clientX;
-                startW = hostEl.getBoundingClientRect().width;
-                grip.classList.add('dragging');
-                try { grip.setPointerCapture(e.pointerId); } catch (_) {}
-                e.preventDefault();
-            });
-            grip.addEventListener('pointermove', e => {
-                if (!dragging) return;
+            if (!siblingEl || siblingEl === hostEl) {
                 const wsEl = document.querySelector('.workspace');
-                const bodyW = wsEl ? wsEl.getBoundingClientRect().width : window.innerWidth;
-                const w = Math.max(120, Math.min(Math.round(bodyW * 0.65), Math.round(startW + (e.clientX - startX))));
-                hostEl.style.flex = '0 0 ' + w + 'px';
-                hostEl.style.minWidth = '0';
-            });
-            const end = () => { dragging = false; grip.classList.remove('dragging'); };
-            grip.addEventListener('pointerup', end);
-            grip.addEventListener('pointercancel', end);
+                siblingEl = siblingPanelElement(wsEl ? wsEl.dataset.siblingKind : '') || siblingEl;
+            }
+            if (siblingHostEl && siblingHostEl !== hostEl) restoreSiblingHostFlex();
+            if (siblingHostEl !== hostEl) {
+                siblingHostEl = hostEl;
+                siblingHostPrevFlex = hostEl.style.flex;
+                siblingHostPrevFlexBasis = hostEl.style.flexBasis;
+                siblingHostPrevWidth = hostEl.style.width;
+                siblingHostPrevMinW = hostEl.style.minWidth;
+            }
+            if (siblingEl && siblingEl !== hostEl) siblingPanelEl = siblingEl;
+            let grip = document.getElementById('siblingResizer');
+            if (!grip) {
+                grip = document.createElement('div');
+                grip.id = 'siblingResizer';
+                grip.className = 'sibling-resizer';
+                grip.title = 'Drag to resize panes (double-click resets)';
+                grip.setAttribute('role', 'separator');
+                grip.setAttribute('aria-orientation', 'vertical');
+                grip.setAttribute('aria-label', 'Resize panes');
+                let dragging = false, startX = 0, startW = 0, dragDir = 1;
+                grip.addEventListener('pointerdown', e => {
+                    const host = siblingHostEl;
+                    if (!host) return;
+                    dragging = true; startX = e.clientX;
+                    host.style.transition = 'none';
+                    startW = host.getBoundingClientRect().width;
+                    // Host left of the grip grows rightward; host right of
+                    // the grip (sibling precedes it in the DOM) grows when
+                    // dragged left.
+                    dragDir = (host.compareDocumentPosition(grip) &
+                        Node.DOCUMENT_POSITION_FOLLOWING) ? 1 : -1;
+                    grip.classList.add('dragging');
+                    try { grip.setPointerCapture(e.pointerId); } catch (_) {}
+                    e.preventDefault();
+                });
+                grip.addEventListener('pointermove', e => {
+                    if (!dragging || !siblingHostEl) return;
+                    const bodyEl = document.querySelector('.workspace-body');
+                    const bodyW = bodyEl ? bodyEl.getBoundingClientRect().width : window.innerWidth;
+                    const lo = 160;
+                    const hi = Math.max(lo, Math.min(Math.round(bodyW * 0.75), Math.round(bodyW - 240)));
+                    const w = Math.max(lo, Math.min(hi, Math.round(startW + dragDir * (e.clientX - startX))));
+                    siblingHostEl.style.flex = '0 0 ' + w + 'px';
+                    siblingHostEl.style.minWidth = '0';
+                });
+                const end = e => {
+                    if (!dragging) return;
+                    dragging = false;
+                    grip.classList.remove('dragging');
+                    if (siblingHostEl) siblingHostEl.style.transition = '';
+                    try { grip.releasePointerCapture(e.pointerId); } catch (_) {}
+                };
+                grip.addEventListener('pointerup', end);
+                grip.addEventListener('pointercancel', end);
+                grip.addEventListener('dblclick', e => {
+                    e.preventDefault();
+                    applySiblingHostPrevFlex();
+                });
+            }
+            if (siblingEl && siblingEl !== hostEl) {
+                placeSiblingResizerGrip(grip, hostEl, siblingEl);
+            } else if (hostEl.parentNode) {
+                if (grip.previousElementSibling !== hostEl) hostEl.after(grip);
+            }
         }
 
         // ---- pane folding (tabs in the left rail) ---------------------------
@@ -5823,16 +6030,30 @@
             });
         }
         function syncSiblingResizerVisibility() {
-            const grip = document.getElementById('siblingResizer');
-            if (!grip) return;
             const ws = document.querySelector('.workspace');
-            const sel = { editor: '#typstPanel', typst: '#typstPanel', browser: '#browserPanel',
-                          pdf: '#pdfPanel', world: '#worldPanel', filetree: '#fileTreePanel' }[ws ? ws.dataset.siblingKind : ''];
-            const panel = sel ? document.querySelector(sel) : null;
-            const visible = !!(panel && panel.offsetParent !== null &&
-                getComputedStyle(panel).display !== 'none' &&
-                panel.getBoundingClientRect().width > 50);
+            let grip = document.getElementById('siblingResizer');
+            const sharing = !!(ws && (ws.classList.contains('sibling-sharing') ||
+                ws.classList.contains('editor-sharing')));
+            const siblingEl = siblingPanelElement(ws ? ws.dataset.siblingKind : '');
+            let hostEl = hostPanelElementByKind(ws ? ws.dataset.hostKind : '');
+            if (!hostEl) hostEl = effectiveHostPanelElement(null, ws ? ws.dataset.siblingKind : '');
+            if (!hostEl && siblingHostEl && siblingHostEl.parentNode) hostEl = siblingHostEl;
+            if (!sharing || !hostEl || !siblingEl || hostEl === siblingEl) {
+                if (grip) grip.style.display = 'none';
+                return;
+            }
+            // Self-heal: (re)create/reposition the grip from the sharing
+            // state alone, so fold/unfold and activation paths that sync
+            // without re-running applySiblingSharing still get a grip on
+            // the host|sibling boundary (never after the sibling panel).
+            // clearSiblingSharing removes the class + grip together, so
+            // this cannot resurrect a deliberately cleared grip.
+            try { installSiblingResizer(hostEl, siblingEl); } catch (e) {}
+            grip = document.getElementById('siblingResizer');
+            if (!grip) return;
+            const visible = visibleEl(hostEl) && visibleEl(siblingEl);
             grip.style.display = visible ? '' : 'none';
+            grip.setAttribute('aria-hidden', visible ? 'false' : 'true');
         }
         function syncPhantomLayout() {
             const el = document.getElementById('phantomLayout');
@@ -6008,6 +6229,7 @@
                     lb.textContent = label;
                     b.appendChild(lb);
                     b.title = title;
+                    b.setAttribute('aria-pressed', folded ? 'false' : 'true');
                     b.addEventListener('click', onClick);
                     rail.appendChild(b);
                 };
@@ -6048,6 +6270,11 @@
                     switchToTerminal(tid);
                 }
                 setPaneFolded(key, false);
+            } else if (kind === 'editor') {
+                // Reactivate/mount the SAME editor session (tabs, dirty
+                // content, scroll, cursor live in its layer instance);
+                // never just unhide the panel or open a blank document.
+                if (!restoreLastEditorPane()) setPaneFolded(key, false);
             } else {
                 setPaneFolded(key, false);
             }
@@ -6077,9 +6304,22 @@
             const kind = key;
             if (folded) foldedPanes.add(kind); else foldedPanes.delete(kind);
             ws && ws.classList.toggle('pane-folded-' + kind, folded);
+            try { syncSiblingResizerVisibility(); } catch (_) {}
+            setTimeout(() => { try { syncSiblingResizerVisibility(); } catch (_) {} }, 60);
+            if (folded && kind === 'editor') {
+                // Folding ONLY hides the panel (CSS pane-folded-editor);
+                // cache the live editor tab/session and never unmount,
+                // destroy, or clear the current association here.
+                try {
+                    const _fbid = findLastEditorTabId();
+                    if (_fbid) rememberEditorTab(_fbid);
+                } catch (_) {}
+            }
             if (!folded && kind === 'editor') {
-                const tp = document.getElementById('typstPanel');
-                if (tp) tp.hidden = false;
+                if (!restoreLastEditorPane()) {
+                    const tp = document.getElementById('typstPanel');
+                    if (tp) tp.hidden = false;
+                }
             }
             syncSiblingFoldRail();
         }
@@ -6380,6 +6620,141 @@
         };
 
         // ---- browser tabs ---------------------------------------------------
+        // Editor-session preservation across fold/hide/terminal switches.
+        // The editor layer (layer.mjs) keys live instances by session id in
+        // a Map: mount(sameId) reuses the instance (document, open tabs,
+        // dirty edits, scroll, cursor), while mount(newId) creates a BLANK
+        // editor. unmount() only hides sections + clears pointers, yet the
+        // old code also cleared the current tab/session ids, losing the
+        // association needed to remount the same id. So: hiding/folding
+        // NEVER unmounts or clears; only explicit close/removal forgets
+        // and destroys. Restores must use mount() only -- never
+        // open()/setDocument(), which would replace the live document.
+        function isEditorTabInfo(info) {
+            if (!info) return false;
+            const u = String(info.url || '');
+            return info.kind === 'editor' || info.kind === 'typst' ||
+                u.startsWith('editor:') || u.includes('typst:');
+        }
+        function resolveEditorSessionId(info, id) {
+            if (info) {
+                const s = info.typstEditorId || info.editorId;
+                if (s) return String(s);
+            }
+            if (id && String(window.__lastEditorTabId || '') === String(id) && window.__lastEditorSessionId)
+                return String(window.__lastEditorSessionId);
+            if (info && info.juliaId) return String(info.juliaId);
+            return id ? String(id) : '';
+        }
+        function rememberEditorTab(id) {
+            if (!id) return;
+            window.__lastEditorTabId = id;
+            const info = browserTabs[id];
+            if (info) window.__lastEditorSessionId = resolveEditorSessionId(info, id);
+        }
+        function forgetEditorTab(id, sid) {
+            const _sid = sid ? String(sid) : '';
+            if (!id && !_sid) {
+                window.__lastEditorTabId = '';
+                window.__lastEditorSessionId = '';
+                window.currentTypstTabId = null;
+                window.currentEditorSessionId = null;
+                return;
+            }
+            if (id && String(window.__lastEditorTabId || '') === String(id))
+                window.__lastEditorTabId = '';
+            if (_sid && String(window.__lastEditorSessionId || '') === _sid)
+                window.__lastEditorSessionId = '';
+            if (id && String(window.currentTypstTabId || '') === String(id))
+                window.currentTypstTabId = null;
+            if (_sid && String(window.currentEditorSessionId || '') === _sid)
+                window.currentEditorSessionId = null;
+        }
+        function destroyEditorSession(sid) {
+            if (!sid) return;
+            try {
+                const layer = window.editorLayer;
+                if (!layer) return;
+                if (typeof layer.clear === 'function') layer.clear(String(sid));
+                else if (typeof layer.unmount === 'function') layer.unmount(String(sid));
+            } catch (_) {}
+        }
+        function findLastEditorTabId() {
+            try {
+                const bySession = (sess) => {
+                    if (!sess) return '';
+                    const want = String(sess);
+                    for (const bid of Object.keys(browserTabs || {})) {
+                        const info = browserTabs[bid];
+                        if (isEditorTabInfo(info) && resolveEditorSessionId(info, bid) === want) return bid;
+                    }
+                    return '';
+                };
+                const cands = [];
+                if (window.__lastEditorTabId) cands.push(window.__lastEditorTabId);
+                if (window.currentTypstTabId) cands.push(window.currentTypstTabId);
+                if (activeBrowserId) cands.push(activeBrowserId);
+                for (const c of cands) {
+                    if (c && browserTabs[c] && isEditorTabInfo(browserTabs[c])) return c;
+                }
+                try {
+                    const live = window.editorLayer && typeof window.editorLayer.session === 'function'
+                        ? window.editorLayer.session() : null;
+                    const hit = bySession(live);
+                    if (hit) return hit;
+                } catch (_) {}
+                const hit2 = bySession(window.__lastEditorSessionId || window.currentEditorSessionId);
+                if (hit2) return hit2;
+                const ids = Object.keys(browserTabs || {});
+                for (let i = ids.length - 1; i >= 0; i--) {
+                    if (isEditorTabInfo(browserTabs[ids[i]])) return ids[i];
+                }
+            } catch (_) {}
+            return '';
+        }
+        function measureEditorSoon() {
+            try {
+                requestAnimationFrame(() => {
+                    try {
+                        const api = window.editorLayer && typeof window.editorLayer.api === 'function'
+                            ? window.editorLayer.api() : null;
+                        const v = api && api.view;
+                        if (v && typeof v.requestMeasure === 'function') v.requestMeasure();
+                    } catch (_) {}
+                });
+            } catch (_) {}
+        }
+        function restoreLastEditorPane() {
+            try {
+                const bid = findLastEditorTabId();
+                if (bid && browserTabs[bid]) {
+                    activateBrowserTab(bid);
+                    return true;
+                }
+                // No tab record, but the layer may still hold the live
+                // instance: remount the SAME cached session id.
+                let sid = '';
+                try { sid = String(window.__lastEditorSessionId || window.currentEditorSessionId || '') ; } catch (_) {}
+                if (!sid) {
+                    try {
+                        sid = String((window.editorLayer && typeof window.editorLayer.session === 'function' && window.editorLayer.session()) || '');
+                    } catch (_) {}
+                }
+                if (sid && window.editorLayer && typeof window.editorLayer.mount === 'function') {
+                    window.currentEditorSessionId = sid;
+                    if (window.__lastEditorTabId) window.currentTypstTabId = window.__lastEditorTabId;
+                    try { foldedPanes.delete('editor'); } catch (_) {}
+                    const wsx = document.querySelector('.workspace');
+                    wsx && wsx.classList.remove('pane-folded-editor');
+                    const tp2 = document.getElementById('typstPanel');
+                    if (tp2) tp2.hidden = false;
+                    window.editorLayer.mount(sid);
+                    measureEditorSoon();
+                    return true;
+                }
+            } catch (_) {}
+            return false;
+        }
         function unmountTypstPane() {
             if (window.editorLayer && typeof window.editorLayer.unmount === 'function') window.editorLayer.unmount();
             if (window.typstPdfLayer && typeof window.typstPdfLayer.unmount === 'function') window.typstPdfLayer.unmount();
@@ -6413,12 +6788,21 @@
             const ws = document.querySelector('.workspace');
             ws && ws.classList.remove('chat-focus', 'browser-focus', 'pdf-focus');
             ws && ws.classList.add('typst-focus');
+            // Activating the editor is also unfolding it.
+            try { foldedPanes.delete('editor'); } catch (_) {}
+            ws && ws.classList.remove('pane-folded-editor');
             if (window.pdfLayer && typeof window.pdfLayer.unmount === 'function') window.pdfLayer.unmount();
-            deactivatePdfPane();
+            // NEVER deactivatePdfPane()/deactivateTypstPane() here: they hid
+            // every editor section and cleared the current ids before the
+            // remount below, which is what reset the editor on each
+            // reactivation. PDF cleanup above is pdfLayer-only.
             if (sharedSibling) {
                 applySiblingSharing(hostSurface, info, false);
             } else {
                 ws && ws.classList.add('typst-focus');
+                sharedSiblingHostId = null;
+                sharedSiblingHostInfo = null;
+                sharedSiblingHostPaneId = null;
             }
             const pdfPanel = document.getElementById('pdfPanel');
             const browserPanel = document.getElementById('browserPanel');
@@ -6426,11 +6810,17 @@
             if (browserPanel) browserPanel.hidden = true;
             const typstPanel = document.getElementById('typstPanel');
             if (typstPanel) typstPanel.hidden = false;
+            const editorSessionId = resolveEditorSessionId(info, id);
+            if (editorSessionId && !info.typstEditorId) info.typstEditorId = editorSessionId;
             const hasPdf = Boolean(info.typstPdfId);
             if (typstPanel) typstPanel.classList.toggle('editor-only', !hasPdf);
-            window.currentEditorSessionId = info.typstEditorId;
+            window.currentEditorSessionId = editorSessionId || null;
             window.currentTypstTabId = id;
-            if (window.editorLayer && typeof window.editorLayer.mount === 'function') window.editorLayer.mount(info.typstEditorId);
+            rememberEditorTab(id);
+            // mount() only: reuses the live layer instance for this session
+            // id (no open()/setDocument(), so no blank-document reset).
+            if (editorSessionId && window.editorLayer && typeof window.editorLayer.mount === 'function') window.editorLayer.mount(editorSessionId);
+            measureEditorSoon();
             if (hasPdf && window.typstPdfLayer && typeof window.typstPdfLayer.mount === 'function') window.typstPdfLayer.mount(info.typstPdfId);
             renderChatStreamTabs(chatInfo);
             chatRenderedFor = null;
@@ -6444,15 +6834,70 @@
         }
 
         function deactivateTypstPane() {
-            window.currentTypstTabId = null;
-            window.currentEditorSessionId = null;
+            // PRESERVE, do not reset: cache the live editor tab/session and
+            // hide the pane, but keep currentTypstTabId/
+            // currentEditorSessionId and the mounted layer instance intact
+            // (document, tabs, dirty edits, scroll, cursor). Explicit
+            // close/removal (closeEditorPane/removeSessionTab) is the only
+            // path that forgets + destroys the session.
+            const bid = findLastEditorTabId();
+            if (bid) rememberEditorTab(bid);
             sharedSiblingHostId = null;
-            unmountTypstPane();
+            const typstPanel = document.getElementById('typstPanel');
+            if (typstPanel) typstPanel.hidden = true;
             const ws = document.querySelector('.workspace');
             if (ws) ws.classList.remove('typst-focus');
-            const typstPanel = document.getElementById('typstPanel');
-            if (typstPanel) typstPanel.classList.remove('editor-only');
         }
+
+        // Explicit close of the editor pane: fold it away AND close the
+        // underlying session (Julia layer close), revealing the terminal.
+        function closeEditorPane() {
+            const bid = window.currentTypstTabId || activeBrowserId || findLastEditorTabId();
+            const info = bid ? browserTabs[bid] : null;
+            const sid = info ? resolveEditorSessionId(info, bid)
+                             : String(window.__lastEditorSessionId || bid || '');
+            setPaneFolded('editor', true);
+            if (bid) {
+                // Explicit close (unlike fold/hide): forget the cached
+                // association and destroy the layer instance for this
+                // session so it cannot be resurrected on unfold.
+                forgetEditorTab(bid, sid);
+                destroyEditorSession(sid);
+                try { removeSessionTab(bid); } catch (e) {}
+                callJulia('flootyCloseSession', JSON.stringify({ session_id: sid || bid })).catch(() => {});
+            }
+            deactivateTypstPane();
+            clearSiblingSharing();
+            const ws = document.querySelector('.workspace');
+            ws && ws.classList.remove('editor-sharing', 'sibling-sharing', 'typst-focus');
+            try { syncSiblingFoldRail(); } catch (_) {}
+            activateFallbackSession();
+        }
+        window.closeEditorPane = closeEditorPane;
+        (function installTypstPanelClose() {
+            const b = document.getElementById('typstPanelClose');
+            if (b) b.addEventListener('click', e => { e.stopPropagation(); closeEditorPane(); });
+        })();
+        // Last editor tab closed inside editor.mjs -> close the pane too.
+        window.flootyOnEditorTabsEmpty = function () {
+            setPaneFolded('editor', true);
+            // The editor layer already closed every tab/destroyed its docs:
+            // drop the stale tab/session associations so a later pane close
+            // cannot act on a dead session, and leave the terminal in front.
+            window.currentTypstTabId = null;
+            window.currentEditorSessionId = null;
+            window.__lastEditorTabId = null;
+            window.__lastEditorSessionId = null;
+            if (activeBrowserId && (!browserTabs[activeBrowserId] ||
+                isEditorTabInfo(browserTabs[activeBrowserId]))) activeBrowserId = null;
+            clearSiblingSharing();
+            const ws = document.querySelector('.workspace');
+            ws && ws.classList.remove('editor-sharing', 'sibling-sharing', 'typst-focus');
+            try { deactivateTypstPane(); } catch (_) {}
+            try { syncSiblingFoldRail(); } catch (_) {}
+            try { syncSiblingResizerVisibility(); } catch (_) {}
+            try { syncPhantomLayout(); } catch (_) {}
+        };
 
         function deactivateFileTreePane() {
             const ws = document.querySelector('.workspace');
@@ -10128,16 +10573,29 @@
             const rail = document.getElementById('chatRailToggle');
             const closeBtn = document.getElementById('chatCloseBtn');
             if (!panel || !rail) return;
+            let railRevealTimer = 0;
             const setOpen = open => {
                 panel.classList.toggle('closed', !open);
                 panel.setAttribute('aria-hidden', String(!open));
-                if (resizer) resizer.hidden = !open;
-                rail.hidden = !!open;
+                if (railRevealTimer) { clearTimeout(railRevealTimer); railRevealTimer = 0; }
+                if (open) {
+                    if (resizer) resizer.hidden = false;
+                    rail.hidden = true;
+                } else {
+                    // Reveal the folded rail only after the panel finishes
+                    // sliding shut, so the two never overlap.
+                    railRevealTimer = setTimeout(() => {
+                        railRevealTimer = 0;
+                        if (resizer) resizer.hidden = true;
+                        rail.hidden = false;
+                    }, 220);
+                }
                 try { localStorage.setItem('flooty.chat.collapsed', String(!open)); } catch (_) {}
             };
             window.flootyChatSetOpen = setOpen;
             // x CLOSES the panel (no rail); folding is the > handle on its edge.
             window.flootyChatCloseFully = () => {
+                if (railRevealTimer) { clearTimeout(railRevealTimer); railRevealTimer = 0; }
                 panel.classList.add('closed');
                 panel.setAttribute('aria-hidden', 'true');
                 if (resizer) resizer.hidden = true;
@@ -10740,7 +11198,7 @@
                 })).catch(() => null);
                 return;
             }
-            if (/\.typ$/i.test(cleanPath) && !window.currentEditorSessionId) {
+            if (/\.typ$/i.test(cleanPath) && !window.currentEditorSessionId && !window.__lastEditorSessionId) {
                 const entry = currentEntry(tabEntries());
                 const parentId = entry && entry.parent ? String(entry.parent) : '';
                 await callJulia('flootyNewTypstSession', JSON.stringify({
@@ -10750,7 +11208,7 @@
             }
             const treeId = (typeof window.flootyWorkspaceTerminalId === 'function'
                 ? window.flootyWorkspaceTerminalId() : '') || activeFileTreeId || '';
-            const sessionId = window.currentEditorSessionId || '';
+            const sessionId = window.currentEditorSessionId || window.__lastEditorSessionId || '';
             const result = await callJulia('workspaceReadFile', JSON.stringify({
                 terminal_id: treeId, folder_id: String(folderId || ''), path: String(path)
             })).catch(() => null);
@@ -10773,7 +11231,8 @@
                 })).catch(() => null);
                 return;
             }
-            if (window.currentTypstTabId) activateBrowserTab(window.currentTypstTabId);
+            const _editorTabToOpen = window.currentTypstTabId || findLastEditorTabId();
+            if (_editorTabToOpen) activateBrowserTab(_editorTabToOpen);
             await new Promise(r => setTimeout(r, 30));
             const editorLayer = window.editorLayer;
             const api = editorLayer && typeof editorLayer.api === 'function' ? editorLayer.api() : null;
