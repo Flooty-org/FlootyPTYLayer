@@ -367,6 +367,7 @@
         .child-compound-rail[hidden] { display: none; }
         .child-compound-rail-left { border-right: 1px solid rgba(255,255,255,0.14); }
         .child-compound-rail-right { border-left: 1px solid rgba(255,255,255,0.14); }
+        .child-frame-panel-host { display: contents; }
         /* Child compound session (session with siblings) is INSET between the
            parent frame's right and left rails. */
         .workspace.child-compound-active .center-frame {
@@ -3335,6 +3336,7 @@
                 <!-- Activity rail — the per-session agent conversation. -->
                 <div id="phantomLayout" class="phantom-layout" hidden aria-label="Folded center panes"></div>
                 </div><!-- /centerPanels -->
+                <div id="childFramePanelHost" class="child-frame-panel-host"></div>
                 <div id="childCompoundRailRight" class="child-compound-rail child-compound-rail-right" hidden aria-label="Child shared panels"></div>
                 </div><!-- /centerFrame -->
                 <div id="chatResizer" title="Drag to resize the chat pane (double-click resets)"></div>
@@ -4770,6 +4772,7 @@
                            xterm: tid, info: info });
             }
             for (const [id, info] of Object.entries(chatTabs)) {
+                if (info && info.compoundDriver) continue;
                 out.push({ key: 'chat-' + id, kind: 'chat', name: info.name || 'Chat',
                            sid: id, parent: info.parent || null, chat: id, info: info });
             }
@@ -4882,13 +4885,9 @@
             if (e.kind === 'empty') return undefined;
             if (e.kind === 'terminal') {
                 const tinfo = terminals[e.xterm];
-                const parentTid = (tinfo && e.parent)
-                    ? Object.keys(terminals).find(tid => terminals[tid].juliaId === e.parent) : null;
-                if (parentTid && parentTid !== e.xterm && !tinfo.splitParent) {
-                    tinfo.splitParent = parentTid;
-                    splitPools[parentTid] = splitPools[parentTid] || [];
-                    if (!splitPools[parentTid].includes(e.xterm)) splitPools[parentTid].push(e.xterm);
-                }
+                // Split panes are created explicitly with splitParent. Child
+                // sessions (relation child) are nested compound members, not
+                // implicit splits inside the parent terminal.
                 if (tinfo && tinfo.splitParent) {
                     switchToTerminal(tinfo.splitParent);
                     activeSplitId = e.sid;
@@ -5050,25 +5049,8 @@
 
         function switchToTerminal(terminalId) {
             if (!terminals[terminalId]) return;
-            // A terminal spawned as a sibling under another terminal shares
-            // the arena: parent stays in the left seat, this one splits right.
-            const _tinfo = terminals[terminalId];
-            if (_tinfo && !_tinfo.splitParent && _tinfo.parentSession) {
-                const _parentTid = Object.keys(terminals).find(tid =>
-                    tid !== terminalId && terminals[tid].juliaId === _tinfo.parentSession);
-                if (_parentTid) {
-                    _tinfo.splitParent = _parentTid;
-                    splitPools[_parentTid] = splitPools[_parentTid] || [];
-                    if (!splitPools[_parentTid].includes(terminalId))
-                        splitPools[_parentTid].push(terminalId);
-                    switchToTerminal(_parentTid);
-                    activeSplitId = _tinfo.juliaId || activeSplitId;
-                    if (typeof applySplitLayout === 'function') applySplitLayout();
-                    try { _tinfo.term.focus(); } catch (_) {}
-                    renderTabRail();
-                    return;
-                }
-            }
+            // Explicit split panes already carry splitParent (set by
+            // splitTerminal); nested child sessions are NOT implicit splits.
             maybeHideWorldForSession('');
             captureAssistDraft();
             // Open the workspace panel without making tab activation wait for
@@ -5958,6 +5940,14 @@
             }
         }
         function activeChatInfo() {
+            // A nested child compound frame has its OWN driver chat. Use it
+            // unless a child-compound chat sibling is explicitly focused.
+            const parentDriverChat = activeChatId && window.__driverId &&
+                String(activeChatId) === String(window.__driverId);
+            if (window.__childCompoundState && !(activeChatId && !parentDriverChat)) {
+                const cfd = String(window.__childFrameDriver || '');
+                if (cfd && chatTabs[cfd]) return chatTabs[cfd];
+            }
             // Center-panel siblings share their HOST's chat; a chat sibling
             // (activeChatId, no browser tab) keeps its own transcript.
             if (sharedSiblingHostInfo && activeBrowserId)
@@ -6419,39 +6409,129 @@
             if (!all.length) return null;
             const cur = (typeof currentEntry === 'function') ? currentEntry(all) : null;
             if (!cur) return null;
+            if (cur.kind === 'split' || (cur.info && cur.info.splitParent)) return null;
             const compoundId = String(window.__compoundId || '');
             const emptyId = String(window.__emptyId || '');
+            const driverId = String(window.__driverId || '');
             const isSessParent = pid => {
                 if (!pid || pid === compoundId || pid === emptyId) return false;
                 return all.some(e => e.sid && String(e.sid) === pid &&
                     e.kind !== 'compound' && e.kind !== 'empty');
             };
             const kidsOf = pid => all.filter(e => e && e.parent &&
-                String(e.parent) === pid && e.kind !== 'compound' && e.kind !== 'empty');
-            let parentId = cur.parent ? String(cur.parent) : '';
+                String(e.parent) === pid && e.kind !== 'compound' &&
+                e.kind !== 'empty' && e.kind !== 'split' &&
+                !(e.info && e.info.splitParent));
+            const parentId = cur.parent ? String(cur.parent) : '';
             if (isSessParent(parentId)) {
                 const parentEntry = all.find(e => e.sid && String(e.sid) === parentId &&
                     e.kind !== 'compound' && e.kind !== 'empty');
                 const sibs = kidsOf(parentId);
-                if (parentEntry && sibs.length >= 2)
-                    return { parent: parentEntry, parentId, siblings: sibs, active: cur };
-                return null;
-            }
-            // Active node may be the PARENT session itself while its child
-            // sibling group exists: show the child compound frame in the
-            // parent's center too (parent pane folded behind its rail).
-            if (cur.sid) {
-                const kids = kidsOf(String(cur.sid));
-                if (kids.length >= 2) {
-                    const act = (activeSplitId && kids.find(e => e.sid === activeSplitId)) ||
-                                kids[kids.length - 1];
-                    return { parent: cur, parentId: String(cur.sid),
-                             siblings: kids, active: act || cur };
+                if (parentEntry && sibs.length >= 1) {
+                    // A child of the ROOT driver chat is nested only when it
+                    // was explicitly spawned as a child, or when a sibling
+                    // group already exists (plain boot sibling is top-level).
+                    const isDriverParent = !!driverId && parentId === driverId;
+                    const curRel = String((cur.info && cur.info.relation) || '');
+                    const nested = isDriverParent
+                        ? (curRel === 'child' || sibs.length >= 2)
+                        : true;
+                    if (nested)
+                        return { parent: parentEntry, parentId, siblings: sibs, active: cur };
                 }
+                return null;
             }
             return null;
         }
         let _ccSyncBusy = false;
+        let _ccFrameFetchSeq = 0;
+        let _ccCurrentPanelKey = 'parent';
+        const _ccPanelStates = { parent: null };
+        window.__ccApplyingPanels = false;
+        function _ccPanelSnapshot() {
+            const wp = document.getElementById('workspacePanel');
+            const cp = document.getElementById('thinkingPanel');
+            return { workspace: !!(wp && !wp.classList.contains('closed')),
+                     chat: !!(cp && !cp.classList.contains('closed')) };
+        }
+        function _ccRecordPanel(which, open) {
+            if (window.__ccApplyingPanels) return;
+            const key = _ccCurrentPanelKey || 'parent';
+            const st = _ccPanelStates[key] || (_ccPanelStates[key] = _ccPanelSnapshot());
+            if (which === 'workspace' || which === 'chat') st[which] = !!open;
+        }
+        window.__ccRecordPanel = _ccRecordPanel;
+        window.__ccIsChildFrame = () => _ccCurrentPanelKey !== 'parent';
+        function _ccApplyPanels(st) {
+            if (!st) return;
+            window.__ccApplyingPanels = true;
+            try {
+                if (typeof window.flootyChatSetOpen === 'function')
+                    window.flootyChatSetOpen(!!st.chat);
+                if (typeof window.flootyWorkspaceSetOpen === 'function')
+                    window.flootyWorkspaceSetOpen(!!st.workspace, false, !!st.workspace);
+            } finally { window.__ccApplyingPanels = false; }
+        }
+        function _ccReparentPanels(toChild) {
+            const ids = ['chatResizer', 'thinkingPanel', 'wsResizer', 'workspacePanel'];
+            const host = document.getElementById('childFramePanelHost');
+            const rightRail = document.getElementById('rightFoldRail');
+            for (const id of ids) {
+                const el = document.getElementById(id);
+                if (!el) continue;
+                if (toChild && host) {
+                    if (el.parentNode !== host) host.appendChild(el);
+                } else if (!toChild && rightRail && rightRail.parentNode) {
+                    if (el.parentNode !== rightRail.parentNode || el.nextSibling !== rightRail)
+                        rightRail.parentNode.insertBefore(el, rightRail);
+                }
+            }
+        }
+        function _ccEnsureChildChat(driver, ctx) {
+            if (!driver || chatTabs[driver]) return;
+            chatTabs[driver] = {
+                name: 'Chat', juliaId: driver, chat: [], monitorChat: [],
+                trajectoryMonitorChat: [], preferencesMonitorChat: [],
+                chatStream: 'agent', parent: (ctx && ctx.compound) || null,
+                kind: 'chat', popups: [], exited: false, compoundDriver: true
+            };
+        }
+        function _ccFetchFrameContext(rep, key, parentId, attempt) {
+            if (!rep) return;
+            attempt = attempt || 0;
+            const seq = ++_ccFrameFetchSeq;
+            const retry = function () {
+                if (attempt >= 12 || _ccCurrentPanelKey !== key) return;
+                setTimeout(function () {
+                    if (_ccCurrentPanelKey === key)
+                        _ccFetchFrameContext(rep, key, parentId, attempt + 1);
+                }, 120);
+            };
+            callJulia('workspaceState', JSON.stringify({ terminal_id: rep })).then(function (state) {
+                if (seq !== _ccFrameFetchSeq || _ccCurrentPanelKey !== key) return;
+                if (!state || !state.success) { retry(); return; }
+                if (!state.driver_session_id || !state.compound_id) { retry(); return; }
+                const ctx = {
+                    key: key, parentId: parentId || '', rep: rep,
+                    compound: String(state.compound_id || ''),
+                    driver: String(state.driver_session_id || ''),
+                    topCompound: String(state.top_compound_id || state.compound_id || ''),
+                    topDriver: String(state.top_driver_session_id || state.driver_session_id || ''),
+                    nested: !!state.nested_compound
+                };
+                window.__childFrameContext = ctx;
+                window.__childFrameDriver = ctx.driver;
+                window.__childFrameCompoundId = ctx.compound;
+                _ccEnsureChildChat(ctx.driver, ctx);
+                const ps = _ccPanelStates[key] || { workspace: false };
+                if (ps.workspace && window.flootyWorkspaceRefresh) {
+                    try { window.flootyWorkspaceRefresh(rep); } catch (_) {}
+                }
+                try { if (typeof renderChatStreamTabs === 'function') renderChatStreamTabs(activeChatInfo()); } catch (_) {}
+                try { if (typeof renderActiveAgentChat === 'function') renderActiveAgentChat(); } catch (_) {}
+                try { if (typeof restoreAssistDraft === 'function') restoreAssistDraft(activeChatInfo()); } catch (_) {}
+            }).catch(function () { retry(); });
+        }
         function syncChildCompoundFrame() {
             if (_ccSyncBusy) return;
             _ccSyncBusy = true;
@@ -6463,6 +6543,55 @@
                 window.__ccOpenKids = 0;
                 const leftRail = document.getElementById('childCompoundRailLeft');
                 const rightRail = document.getElementById('childCompoundRailRight');
+                // Own per-frame panel state: moving into a child compound frame
+                // saves the parent frame's panel state and opens the child's
+                // (isolated) chat/workspace panels in its own frame host.
+                const newKey = st ? ('child:' + (st.parentId || 'c')) : 'parent';
+                if (newKey !== _ccCurrentPanelKey) {
+                    if (_ccCurrentPanelKey === 'parent') {
+                        if (!_ccPanelStates.parent) _ccPanelStates.parent = _ccPanelSnapshot();
+                    } else {
+                        _ccPanelStates[_ccCurrentPanelKey] = _ccPanelSnapshot();
+                    }
+                    _ccCurrentPanelKey = newKey;
+                    if (st) {
+                        _ccReparentPanels(true);
+                        const ps = _ccPanelStates[newKey] ||
+                            (_ccPanelStates[newKey] = { chat: false, workspace: false });
+                        _ccApplyPanels(ps);
+                        const rep = (st.active && st.active.sid) ||
+                            (st.siblings.find(e => e.sid) || {}).sid || '';
+                        window.__childFrameRepSid = String(rep || '');
+                        window.__childFrameContext = { key: newKey, parentId: st.parentId || '',
+                            rep: String(rep || ''), driver: '', compound: '' };
+                        window.__childFrameDriver = '';
+                        window.__childFrameCompoundId = '';
+                        _ccFetchFrameContext(String(rep || ''), newKey, st.parentId || '');
+                    } else {
+                        _ccReparentPanels(false);
+                        window.__childFrameContext = null;
+                        window.__childFrameDriver = '';
+                        window.__childFrameCompoundId = '';
+                        window.__childFrameRepSid = '';
+                        _ccFrameFetchSeq++;
+                        const ps = _ccPanelStates.parent || _ccPanelSnapshot();
+                        _ccApplyPanels(ps);
+                        if (ps.workspace && window.flootyWorkspaceRefresh) {
+                            setTimeout(function () {
+                                try { window.flootyWorkspaceRefresh(); } catch (_) {}
+                            }, 0);
+                        }
+                        try { if (typeof renderChatStreamTabs === 'function') renderChatStreamTabs(activeChatInfo()); } catch (_) {}
+                        try { if (typeof renderActiveAgentChat === 'function') renderActiveAgentChat(); } catch (_) {}
+                        try { if (typeof restoreAssistDraft === 'function') restoreAssistDraft(activeChatInfo()); } catch (_) {}
+                    }
+                } else if (st) {
+                    const rep = (st.active && st.active.sid) || '';
+                    if (rep && String(rep) !== String(window.__childFrameRepSid || '')) {
+                        window.__childFrameRepSid = String(rep);
+                        _ccFetchFrameContext(String(rep), _ccCurrentPanelKey, st.parentId || '');
+                    }
+                }
                 if (!leftRail || !rightRail) return;
                 if (!st) {
                     leftRail.hidden = true;
@@ -6507,7 +6636,8 @@
                     });
                     leftRail.appendChild(b);
                 }
-                // Child frame right rail mirrors shared-panel toggles.
+                // Child frame right rail: toggles the CHILD compound's own
+                // chat/workspace panels (per-frame open state, no parent leakage).
                 const shared = [
                     { kind: 'workspace', glyph: '{ }', label: 'WORKSPACE',
                       isOpen: () => { const p = document.getElementById('workspacePanel'); return !!(p && !p.classList.contains('closed')); },
@@ -6538,8 +6668,6 @@
                     });
                     rightRail.appendChild(b);
                 }
-                // Size the child terminal grid to the unfolded child siblings
-                // (folded children are display:none inside the child frame).
                 try {
                     const tc = document.getElementById('terminal-container');
                     if (tc && tc.classList.contains('split')) {
@@ -8836,16 +8964,24 @@
             const info = activeChatInfo();
             pushChat(info, 'user', text);
             reportChatInteraction('submit');
+            const cfd = window.__childCompoundState
+                ? String(window.__childFrameDriver || '') : '';
+            let targetSid = (sharedSiblingHostId && activeBrowserId) ? null :
+                (activeBrowserId || activeChatId ||
+                ((!activeTerminalId || !terminals[activeTerminalId]) ? CHAT_SESSION_ID : null));
+            if (cfd) {
+                if (activeChatId && chatTabs[activeChatId] && !chatTabs[activeChatId].compoundDriver &&
+                    String(activeChatId) !== String(window.__driverId)) targetSid = activeChatId;
+                else targetSid = cfd;
+            }
   callJulia('flootyAssistSubmit', JSON.stringify({
       text: text, tab: activeTerminalId,
       // The focused pane's SESSION: the instruction goes to that session's
       // agent, not to whichever session is globally active.
-      terminal_session_id: focusedSessionId(),
-      // A sibling editor shares its terminal's chat: route the prompt to the
-      // terminal driver, not the editor's own hook.
-      session_id: (sharedSiblingHostId && activeBrowserId) ? null :
-          (activeBrowserId || activeChatId ||
-          ((!activeTerminalId || !terminals[activeTerminalId]) ? CHAT_SESSION_ID : null)),
+      terminal_session_id: cfd ? '' : focusedSessionId(),
+      // A child compound routes to its OWN driver chat; siblings within it
+      // share that chat, never the parent compound's.
+      session_id: targetSid,
       pdf_selection: liveSelectionText()
   }))
     .then(r => { if (!(r && r.success)) { try { window.flootyDebug && window.flootyDebug(
@@ -8871,9 +9007,7 @@
         function reportChatInteraction(kind) {
             // The CHAT interface of the ACTIVE session: the root chat session when
             // no terminal exists, otherwise that terminal's chat rail.
-            const info = activeBrowserId ? browserTabs[activeBrowserId]
-                       : activeChatId ? chatTabs[activeChatId]
-                                      : terminals[activeTerminalId];
+            const info = activeChatInfo();
             // CHAT_ONLY (the root chat) has juliaId:null; its id lives in
             // CHAT_SESSION_ID. Falling through here made every root-chat pause
             // return early, so the Chat monitor never ran.
@@ -10257,6 +10391,16 @@
             let fileSearchTerm = '';
             let fileSearchSeq = 0;
             const currentTerminalId = () => {
+                // A nested child compound frame resolves its workspace through
+                // one of its own sibling sessions (each maps to the child
+                // compound's workspace, never the parent compound's).
+                const cc = window.__childCompoundState;
+                if (cc) {
+                    const rep = window.__childFrameRepSid ||
+                        (cc.active && cc.active.sid) ||
+                        ((cc.siblings.find(e => e.sid) || {}).sid) || '';
+                    if (rep) return String(rep);
+                }
                 if (activeBrowserId && browserTabs[activeBrowserId]) {
                     const info = browserTabs[activeBrowserId];
                     const kind = String(info.kind || '');
@@ -10465,12 +10609,18 @@
             const setOpen = (open, persist = true, refreshOnOpen = true) => {
                 const wasOpen = !panel.classList.contains('closed');
                 if (persist) {
-                    workspaceUserCollapsed = !open;
-                    try { localStorage.setItem(WORKSPACE_COLLAPSED_KEY, String(workspaceUserCollapsed)); } catch (_) {}
+                    if (!(window.__ccIsChildFrame && window.__ccIsChildFrame())) {
+                        workspaceUserCollapsed = !open;
+                        try { localStorage.setItem(WORKSPACE_COLLAPSED_KEY, String(workspaceUserCollapsed)); } catch (_) {}
+                    }
                 }
                 panel.classList.toggle('closed', !open);
                 panel.setAttribute('aria-hidden', String(!open));
                 if (wsResizer) wsResizer.hidden = !open;
+                try {
+                    if (!window.__ccApplyingPanels && window.__ccRecordPanel)
+                        window.__ccRecordPanel('workspace', open);
+                } catch (_) {}
                 // The right rail is PERMANENT when a compound exists: the
                 // workspace segment stays and toggles open/folded (no rail
                 // appear/disappear snap).
@@ -10506,8 +10656,14 @@
             const applyLayout = state => {
                 if (!state || !state.success) return;
                 if (state.empty_id) window.__emptyId = state.empty_id;
-                if (state.compound_id) window.__compoundId = state.compound_id;
-                if (state.driver_session_id) window.__driverId = state.driver_session_id;
+                const nestedFrame = !!state.compound_parent_session_id || !!state.nested_compound;
+                if (state.top_compound_id) window.__compoundId = state.top_compound_id;
+                else if (state.compound_id && !nestedFrame) window.__compoundId = state.compound_id;
+                if (state.top_driver_session_id) window.__driverId = state.top_driver_session_id;
+                else if (state.driver_session_id && !nestedFrame) window.__driverId = state.driver_session_id;
+                window.__frameCompoundId = state.compound_id || '';
+                window.__frameDriverId = state.driver_session_id || '';
+                window.__frameNested = nestedFrame;
                 try { window.__syncRightRail && window.__syncRightRail(); } catch (_) {}
                 // Per-session layout is authoritative for which panes are
                 // visible; a deeper/compound child can fold its parent's
@@ -10990,6 +11146,7 @@
             const closeBtn = document.getElementById('chatCloseBtn');
             if (!panel || !rail) return;
             const setOpen = open => {
+                const inChildFrame = !!(window.__ccIsChildFrame && window.__ccIsChildFrame());
                 panel.classList.toggle('closed', !open);
                 panel.setAttribute('aria-hidden', String(!open));
                 if (resizer) resizer.hidden = !open;
@@ -10998,8 +11155,14 @@
                 rail.classList.toggle('folded', !open);
                 rail.setAttribute('aria-pressed', open ? 'true' : 'false');
                 rail.title = open ? 'Fold chat' : 'Open chat';
+                try {
+                    if (!window.__ccApplyingPanels && window.__ccRecordPanel)
+                        window.__ccRecordPanel('chat', open);
+                } catch (_) {}
                 try { window.__syncChildCompoundFrame && window.__syncChildCompoundFrame(); } catch (_) {}
-                try { localStorage.setItem('flooty.chat.collapsed', String(!open)); } catch (_) {}
+                if (!inChildFrame && !window.__ccApplyingPanels) {
+                    try { localStorage.setItem('flooty.chat.collapsed', String(!open)); } catch (_) {}
+                }
             };
             window.flootyChatSetOpen = setOpen;
             // x folds the panel to its rail segment (the segment stays).
@@ -11586,6 +11749,7 @@
         async function openWorkspaceFile(path, folderId) {
             if (!path) return;
             const cleanPath = String(path);
+            const wsRel = window.__childCompoundState ? 'sibling' : '';
             if (/\.pdf$/i.test(cleanPath)) {
                 showPdfLoading(cleanPath);
                 const activePdf = activeBrowserId && browserTabs[activeBrowserId] &&
@@ -11597,7 +11761,8 @@
                 const entry = currentEntry(tabEntries());
                 const parentId = entry && entry.parent ? String(entry.parent) : '';
                 await callJulia('flootyNewPdfSession', JSON.stringify({
-                    parent_id: parentId, path: cleanPath, name: cleanPath.split('/').pop()
+                    parent_id: parentId, path: cleanPath, name: cleanPath.split('/').pop(),
+                    relation: wsRel
                 })).catch(() => null);
                 return;
             }
@@ -11605,7 +11770,8 @@
                 const entry = currentEntry(tabEntries());
                 const parentId = entry && entry.parent ? String(entry.parent) : '';
                 await callJulia('flootyNewTypstSession', JSON.stringify({
-                    parent_id: parentId, path: cleanPath, name: 'Typst'
+                    parent_id: parentId, path: cleanPath, name: 'Typst',
+                    relation: wsRel
                 })).catch(() => null);
                 return;
             }
@@ -11630,7 +11796,8 @@
                 const openedPath = result.path ? String(result.path) : cleanPath;
                 const content = String(result.content || '');
                 await callJulia('flootyNewEditorSession', JSON.stringify({
-                    parent_id: parentId, path: openedPath, name, content
+                    parent_id: parentId, path: openedPath, name, content,
+                    relation: wsRel
                 })).catch(() => null);
                 return;
             }
@@ -11890,14 +12057,16 @@
                     return;
                 }
                 if (Object.keys(terminals).length || Object.keys(browserTabs).length) return;
-                const parentId = CHAT_SESSION_ID || '';
+                // Default sibling lives in the TOP compound (relation sibling
+                // with no requesting parent), never as a nested child frame.
+                const parentId = '';
                 try {
                     if (kind === 'terminal') createTerminal({ parentSession: parentId, relation: 'sibling', name: 'terminal' });
-                    else if (kind === 'editor') spawnEditorSession(parentId);
-                    else if (kind === 'typst') spawnTypstSession(parentId);
-                    else if (kind === 'filetree') spawnFileTreeSession(parentId);
+                    else if (kind === 'editor') spawnEditorSession(parentId, 'sibling');
+                    else if (kind === 'typst') spawnTypstSession(parentId, 'sibling');
+                    else if (kind === 'filetree') spawnFileTreeSession(parentId, 'sibling');
                     else if (kind === 'browser') callJulia('flootyNewBrowserSession',
-                        JSON.stringify({ parent_id: parentId, url: 'about:blank', name: 'browser' }));
+                        JSON.stringify({ parent_id: parentId, url: 'about:blank', name: 'browser', relation: 'sibling' }));
                 } catch (_) {}
             };
             // Confirm against Julia (the settings load above can race binding
@@ -12044,9 +12213,10 @@
             if (open) renderChildStrips();
         }
         window.toggleTreeMap = toggleTreeMap;
-        function spawnFileTreeSession(parentId) {
+        function spawnFileTreeSession(parentId, relation) {
             return callJulia('flootyNewFileTreeSession', JSON.stringify({
-                parent_id: parentId || '', folder_id: '', name: 'File tree'
+                parent_id: parentId || '', folder_id: '', name: 'File tree',
+                relation: relation || ''
             })).catch(function () {});
         }
 
@@ -12085,19 +12255,19 @@
             }, Promise.resolve([]));
         }
 
-        function tryTypstPath(parentId, paths, index) {
+        function tryTypstPath(parentId, paths, index, relation) {
             // Last resort: no path at all — the backend opens its cwd and
             // grants it as the workspace folder, which the user can change.
-            if (index >= paths.length) return spawnTypstSessionAt(parentId, '');
+            if (index >= paths.length) return spawnTypstSessionAt(parentId, '', relation);
             const path = paths[index];
-            return spawnTypstSessionAt(parentId, path).then(function (result) {
+            return spawnTypstSessionAt(parentId, path, relation).then(function (result) {
                 if (result && result.success !== false) return result;
                 forgotTypstHint(path);
-                return tryTypstPath(parentId, paths, index + 1);
+                return tryTypstPath(parentId, paths, index + 1, relation);
             });
         }
 
-        function spawnTypstSession(parentId) {
+        function spawnTypstSession(parentId, relation) {
             // No prompt: a typst session opens in the workspace (the user can
             // grant several folders there and switch between projects) or in
             // the backend's cwd when the workspace is still empty.
@@ -12105,13 +12275,14 @@
             return workspaceFolderPaths(parentId).then(function (folders) {
                 const paths = folders.slice().reverse();
                 if (hint && paths.indexOf(hint) < 0) paths.push(hint);
-                return tryTypstPath(parentId, paths, 0);
+                return tryTypstPath(parentId, paths, 0, relation || '');
             });
         }
 
-        function spawnTypstSessionAt(parentId, path) {
+        function spawnTypstSessionAt(parentId, path, relation) {
             return callJulia('flootyNewTypstSession', JSON.stringify({
-                parent_id: parentId || '', path: path || '', name: 'Typst'
+                parent_id: parentId || '', path: path || '', name: 'Typst',
+                relation: relation || ''
             })).then(function (result) {
                 if (result && result.success !== false) {
                     if (path) { try { localStorage.setItem('flooty.typst.path', path); } catch (_) {} }
@@ -12123,9 +12294,10 @@
             });
         }
 
-        function spawnWorldSession(parentId) {
+        function spawnWorldSession(parentId, relation) {
             return callJulia('flootyNewCanvasSession', JSON.stringify({
-                parent_id: parentId || '', path: '', name: 'Canvas', renderer: 'canvas'
+                parent_id: parentId || '', path: '', name: 'Canvas', renderer: 'canvas',
+                relation: relation || ''
             })).then(function (result) {
                 if (result && result.success === false) showError(result.error || 'World session failed');
                 if (result && result.success !== false) return result;
@@ -12135,9 +12307,9 @@
             });
         }
 
-        function spawnWorldTargetsSession(parentId) {
+        function spawnWorldTargetsSession(parentId, relation) {
             return callJulia('flootyNewWorldTargetsSession', JSON.stringify({
-                parent_id: parentId || '', name: 'World Targets'
+                parent_id: parentId || '', name: 'World Targets', relation: relation || ''
             })).then(function (result) {
                 if (result && result.success === false) showError(result.error || 'World Targets failed');
                 if (result && result.success !== false) return result;
@@ -12147,9 +12319,9 @@
             });
         }
 
-        function spawnContextSpaceSession(parentId) {
+        function spawnContextSpaceSession(parentId, relation) {
             return callJulia('flootyNewContextSpaceSession', JSON.stringify({
-                parent_id: parentId || '', name: 'Context Space'
+                parent_id: parentId || '', name: 'Context Space', relation: relation || ''
             })).then(function (result) {
                 if (result && result.success === false) showError(result.error || 'Context Space failed');
                 if (result && result.success !== false) return result;
@@ -12159,9 +12331,10 @@
             });
         }
 
-        function spawnEditorSessionAt(parentId, path) {
+        function spawnEditorSessionAt(parentId, path, relation) {
             return callJulia('flootyNewEditorSession', JSON.stringify({
-                parent_id: parentId || '', path: path || '', name: 'Editor'
+                parent_id: parentId || '', path: path || '', name: 'Editor',
+                relation: relation || ''
             })).then(function (result) {
                 if (result && result.success !== false) return result;
                 return result || { success: false, error: 'no reply from the app' };
@@ -12170,10 +12343,10 @@
             });
         }
 
-        function spawnEditorSession(parentId) {
+        function spawnEditorSession(parentId, relation) {
             return workspaceFolderPaths(parentId).then(function (folders) {
                 const path = folders && folders.length ? folders[folders.length - 1] : '';
-                return spawnEditorSessionAt(parentId, path);
+                return spawnEditorSessionAt(parentId, path, relation || '');
             });
         }
 
@@ -12183,7 +12356,7 @@
             const parentSid = activeSessionSid();
             if (kind === 'chat') {
                 callJulia('flootyNewChildChat', JSON.stringify({
-                    parent_id: parentSid, name: 'Chat'
+                    parent_id: parentSid, name: 'Chat', relation: 'child'
                 })).catch(function () {});
                 return;
             }
@@ -12192,39 +12365,40 @@
                     .then(function (url) {
                         callJulia('flootyNewBrowserSession', JSON.stringify({
                             parent_id: parentSid, url: url || 'about:blank',
-                            name: 'browser'
+                            name: 'browser', relation: 'child'
                         })).catch(function () {});
                     });
                 return;
             }
             if (kind === 'pdf') {
                 callJulia('flootyNewPdfSession', JSON.stringify({
-                    parent_id: parentSid, path: '/viewer/index.html', name: 'PDF'
+                    parent_id: parentSid, path: '/viewer/index.html', name: 'PDF',
+                    relation: 'child'
                 })).catch(function () {});
                 return;
             }
             if (kind === 'typst') {
-                spawnTypstSession(parentSid);
+                spawnTypstSession(parentSid, 'child');
                 return;
             }
             if (kind === 'editor') {
-                spawnEditorSession(parentSid);
+                spawnEditorSession(parentSid, 'child');
                 return;
             }
             if (kind === 'world') {
-                spawnWorldSession(parentSid);
+                spawnWorldSession(parentSid, 'child');
                 return;
             }
             if (kind === 'worldtargets') {
-                spawnWorldTargetsSession(parentSid);
+                spawnWorldTargetsSession(parentSid, 'child');
                 return;
             }
             if (kind === 'contextspace') {
-                spawnContextSpaceSession(parentSid);
+                spawnContextSpaceSession(parentSid, 'child');
                 return;
             }
             if (kind === 'filetree') {
-                spawnFileTreeSession(parentSid);
+                spawnFileTreeSession(parentSid, 'child');
                 return;
             }
             let parentId = null;
@@ -12283,25 +12457,27 @@
                     flootyPrompt('URL', 'https://example.com', 'https://example.com')
                         .then(function (url) {
                             callJulia('flootyNewBrowserSession', JSON.stringify({
-                                parent_id: '', url: url || 'about:blank', name: 'browser'
+                                parent_id: '', url: url || 'about:blank', name: 'browser',
+                                relation: 'sibling'
                             })).catch(function () {});
                         });
                 } else if (kind === 'pdf') {
                     callJulia('flootyNewPdfSession', JSON.stringify({
-                        parent_id: '', path: '/viewer/index.html', name: 'PDF'
+                        parent_id: '', path: '/viewer/index.html', name: 'PDF',
+                        relation: 'sibling'
                     })).catch(function () {});
                 } else if (kind === 'typst') {
-                    spawnTypstSession('');
+                    spawnTypstSession('', 'sibling');
                 } else if (kind === 'editor') {
-                    spawnEditorSession('');
+                    spawnEditorSession('', 'sibling');
                 } else if (kind === 'world') {
-                    spawnWorldSession('');
+                    spawnWorldSession('', 'sibling');
                 } else if (kind === 'worldtargets') {
-                    spawnWorldTargetsSession('');
+                    spawnWorldTargetsSession('', 'sibling');
                 } else if (kind === 'contextspace') {
-                    spawnContextSpaceSession('');
+                    spawnContextSpaceSession('', 'sibling');
                 } else if (kind === 'filetree') {
-                    spawnFileTreeSession('');
+                    spawnFileTreeSession('', 'sibling');
                 }
             };
             if (!parent) {
@@ -12311,7 +12487,7 @@
             }
             if (kind === 'chat') {
                 callJulia('flootyNewChildChat', JSON.stringify({
-                    parent_id: parent, name: 'Chat'
+                    parent_id: parent, name: 'Chat', relation: 'sibling'
                 })).catch(function () {});
                 return;
             }
@@ -12320,39 +12496,40 @@
                     .then(function (url) {
                         callJulia('flootyNewBrowserSession', JSON.stringify({
                             parent_id: parent, url: url || 'about:blank',
-                            name: 'browser'
+                            name: 'browser', relation: 'sibling'
                         })).catch(function () {});
                     });
                 return;
             }
             if (kind === 'pdf') {
                 callJulia('flootyNewPdfSession', JSON.stringify({
-                    parent_id: parent, path: '/viewer/index.html', name: 'PDF'
+                    parent_id: parent, path: '/viewer/index.html', name: 'PDF',
+                    relation: 'sibling'
                 })).catch(function () {});
                 return;
             }
             if (kind === 'typst') {
-                spawnTypstSession(parent);
+                spawnTypstSession(parent, 'sibling');
                 return;
             }
             if (kind === 'editor') {
-                spawnEditorSession(parent);
+                spawnEditorSession(parent, 'sibling');
                 return;
             }
             if (kind === 'world') {
-                spawnWorldSession(parent);
+                spawnWorldSession(parent, 'sibling');
                 return;
             }
             if (kind === 'worldtargets') {
-                spawnWorldTargetsSession(parent);
+                spawnWorldTargetsSession(parent, 'sibling');
                 return;
             }
             if (kind === 'contextspace') {
-                spawnContextSpaceSession(parent);
+                spawnContextSpaceSession(parent, 'sibling');
                 return;
             }
             if (kind === 'filetree') {
-                spawnFileTreeSession(parent);
+                spawnFileTreeSession(parent, 'sibling');
                 return;
             }
             // Terminal/SSH sibling: if the parent is a pane, add it as another
@@ -12361,7 +12538,7 @@
             for (const [tid, info] of Object.entries(terminals)) {
                 if (info.juliaId === parent && !info.splitParent) parentTab = tid;
             }
-            if (parentTab) {
+            if (parentTab && !window.__childCompoundState) {
                 switchToTerminal(parentTab);
                 // A SIBLING has the SAME PARENT as the active node (never
                 // re-parented under the compound when the active node is a
@@ -12370,6 +12547,8 @@
                     { parentId: parentTab, relation: 'sibling',
                       parentSession: parent || null }));
             } else {
+                // Inside a nested child compound frame, siblings attach to the
+                // same child compound (not a split inside the parent pane).
                 createTerminal(Object.assign({}, opts,
                     { parentSession: parent, relation: 'sibling',
                       name: opts.name || ('session ' + terminalCounter++) }));
@@ -12415,25 +12594,27 @@
                     flootyPrompt('URL', 'https://example.com', 'https://example.com')
                         .then(function (url) {
                             callJulia('flootyNewBrowserSession', JSON.stringify({
-                                parent_id: '', url: url || 'about:blank', name: 'browser'
+                                parent_id: '', url: url || 'about:blank', name: 'browser',
+                                relation: 'sibling'
                             })).catch(function () {});
                         });
                 } else if (kind === 'pdf') {
                     callJulia('flootyNewPdfSession', JSON.stringify({
-                        parent_id: '', path: '/viewer/index.html', name: 'PDF'
+                        parent_id: '', path: '/viewer/index.html', name: 'PDF',
+                        relation: 'sibling'
                     })).catch(function () {});
                 } else if (kind === 'typst') {
-                    spawnTypstSession('');
+                    spawnTypstSession('', 'sibling');
                 } else if (kind === 'editor') {
-                    spawnEditorSession('');
+                    spawnEditorSession('', 'sibling');
                 } else if (kind === 'world') {
-                    spawnWorldSession('');
+                    spawnWorldSession('', 'sibling');
                 } else if (kind === 'worldtargets') {
-                    spawnWorldTargetsSession('');
+                    spawnWorldTargetsSession('', 'sibling');
                 } else if (kind === 'contextspace') {
-                    spawnContextSpaceSession('');
+                    spawnContextSpaceSession('', 'sibling');
                 } else if (kind === 'filetree') {
-                    spawnFileTreeSession('');
+                    spawnFileTreeSession('', 'sibling');
                 } else if (kind === 'ssh') {
                     flootyPrompt('SSH target (user@host)', 'user@host', sshTargetHistory()[0] || '', sshTargetHistory())
                         .then(function (target) {
@@ -12455,21 +12636,27 @@
                 flootyPrompt('URL', 'https://example.com', 'https://example.com')
                     .then(function (url) {
                         callJulia('flootyNewBrowserSession', JSON.stringify({
-                            parent_id: parentSid, url: url || 'about:blank', name: 'browser'
+                            parent_id: parentSid, url: url || 'about:blank', name: 'browser',
+                            relation: 'child'
                         })).catch(function () {});
                     });
             } else if (kind === 'pdf') {
                 callJulia('flootyNewPdfSession', JSON.stringify({
-                    parent_id: parentSid, path: '/viewer/index.html', name: 'PDF'
+                    parent_id: parentSid, path: '/viewer/index.html', name: 'PDF',
+                    relation: 'child'
                 })).catch(function () {});
             } else if (kind === 'typst') {
-                spawnTypstSession(parentSid);
+                spawnTypstSession(parentSid, 'child');
             } else if (kind === 'editor') {
-                spawnEditorSession(parentSid);
+                spawnEditorSession(parentSid, 'child');
             } else if (kind === 'world') {
-                spawnWorldSession(parentSid);
+                spawnWorldSession(parentSid, 'child');
+            } else if (kind === 'worldtargets') {
+                spawnWorldTargetsSession(parentSid, 'child');
+            } else if (kind === 'contextspace') {
+                spawnContextSpaceSession(parentSid, 'child');
             } else if (kind === 'filetree') {
-                spawnFileTreeSession(parentSid);
+                spawnFileTreeSession(parentSid, 'child');
             } else if (kind === 'ssh') {
                 flootyPrompt('SSH target (user@host)', 'user@host', sshTargetHistory()[0] || '', sshTargetHistory())
                     .then(function (target) {
@@ -12488,7 +12675,7 @@
             } else if (kind === 'chat') {
                 callJulia('flootyNewChildChat',
                           JSON.stringify({ parent_id: parentSid,
-                                           name: 'Chat' })).catch(function () {});
+                                           name: 'Chat', relation: 'child' })).catch(function () {});
             }
             return undefined;
         }
