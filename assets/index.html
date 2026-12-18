@@ -1900,9 +1900,9 @@
             color: rgba(233,240,255,0.55);
         }
         .phantom-box.phantom-add { border-style: solid; border-color: rgba(177,140,255,0.35); }
-        /* Left fold rail: folded sibling panes live here as tabs (like the
-           workspace rail, but on the left). One unfolded at a time while
-           sharing; click a tab to bring that pane back. */
+        /* Left rail (like the right rail): one segment per existing sibling
+           pane; click toggles ONLY that pane — multiple panes can be open
+           at once. */
         .sibling-fold-rail {
             flex: none;
             width: 36px;
@@ -1918,8 +1918,8 @@
         /* Folded sibling tabs share the MAIN left rail (no second column). */
         #siblingFoldRail { display: none !important; }
         .sibling-fold-sep { width: 22px; height: 1px; margin: 6px auto; background: rgba(255,255,255,0.18); flex: none; }
-        /* The left rail exists only while panes are folded (expanded layout
-           has no rail, per the reference drawings). */
+        /* The left rail shows whenever sibling panes exist (like the right
+           rail for shared panels); segments toggle their pane. */
         #terminal-tabs { display: none; }
         #terminal-tabs.has-folds { display: flex; }
         .sibling-fold-seg {
@@ -1938,6 +1938,8 @@
             cursor: pointer;
             padding: 10px 0;
         }
+        .sibling-fold-seg.open { color: rgba(177,140,255,0.95); background: rgba(177,140,255,0.14); }
+        .sibling-fold-seg.folded { opacity: 0.55; }
         .fold-seg-icon { font-size: 13px; line-height: 1; writing-mode: horizontal-tb; }
         .fold-seg-icon svg { width: 16px; height: 16px; display: block; }
         .phantom-glyph svg { width: 28px; height: 28px; display: block; }
@@ -2153,7 +2155,7 @@
         .workspace.typst-focus #browserPanel { display: none; }
         /* Sibling editor inside a terminal compound: terminal stays on the
            left, editor takes the inner space, chat + workspace are shared. */
-        .workspace.editor-sharing #terminal-container {
+        .workspace.editor-sharing:not(.pane-folded-editor) #terminal-container {
             display: block;
             flex: 0 0 clamp(240px, 30%, 420px);
             min-width: 220px;
@@ -2169,8 +2171,8 @@
         .workspace.sibling-sharing #worldPanel:not([hidden]) {
             display: flex; flex: 1 1 auto; min-width: 0;
         }
-        .workspace.sibling-sharing[data-sibling-kind="editor"] #terminal-container,
-        .workspace.sibling-sharing[data-sibling-kind="typst"] #terminal-container,
+        .workspace.sibling-sharing[data-sibling-kind="editor"]:not(.pane-folded-editor) #terminal-container,
+        .workspace.sibling-sharing[data-sibling-kind="typst"]:not(.pane-folded-editor) #terminal-container,
         .workspace.sibling-sharing[data-sibling-kind="browser"] #terminal-container,
         .workspace.sibling-sharing[data-sibling-kind="pdf"] #terminal-container,
         .workspace.sibling-sharing[data-sibling-kind="filetree"] #terminal-container,
@@ -5222,6 +5224,23 @@
 
         "Remove one session's UI after the backend closed it (and descendants)."
         function removeSessionTab(id) {
+            // Prune fold + sharing state owned by the closing session so
+            // stale panes/segments/layout clamps cannot outlive it.
+            try {
+                for (const fk of Array.from(foldedPanes)) {
+                    if (isTerminalFoldKey(fk)) {
+                        const tid2 = fk.slice('terminal:'.length);
+                        if (tid2 === id || (terminals[tid2] && terminals[tid2].juliaId === id))
+                            foldedPanes.delete(fk);
+                    }
+                }
+                const wsEl = document.querySelector('.workspace');
+                if (wsEl && (activeBrowserId === id || (browserTabs[id] && (String(browserTabs[id].url || '').startsWith('editor:') || String(browserTabs[id].url || '').includes('typst:'))))) {
+                    foldedPanes.delete('editor');
+                    wsEl.classList.remove('pane-folded-editor');
+                    clearSiblingSharing();
+                }
+            } catch (e) {}
             if (chatTabs[id]) {
                 if (activeChatId === id) activeChatId = null;
                 delete chatTabs[id];
@@ -5938,23 +5957,52 @@
             const rail = document.getElementById('terminal-tabs');
             if (!rail) return;
             rail.querySelectorAll('.sibling-fold-tab, .sibling-fold-sep, .sibling-fold-label, .sibling-fold-seg').forEach(e => e.remove());
-            const hasFolds = foldedPanes.size > 0;
+            // Prune fold keys for dead terminals (close paths that bypass
+            // closeTerminal) so stale segments/state cannot linger.
+            try {
+                for (const fk of Array.from(foldedPanes)) {
+                    if (isTerminalFoldKey(fk) && !terminals[fk.slice('terminal:'.length)])
+                        foldedPanes.delete(fk);
+                }
+            } catch (_) {}
             // Invariant: container hidden iff every terminal panel folded
             // (recomputed here so close/prune paths can't strand the class).
             try {
                 const wsEl = document.querySelector('.workspace');
                 wsEl && wsEl.classList.toggle('pane-folded-terminal', allTerminalPanelsFolded());
             } catch (_) {}
-            // Design rail: ONLY folded center-sibling segments, full-height
-            // flex segments. Nothing folded -> no rail at all. Navigation
-            // to unfolded siblings goes through the phantom/tree map.
-            rail.classList.toggle('has-folds', hasFolds);
+            // Left rail mirrors the RIGHT rail model: one segment per
+            // EXISTING sibling pane, click toggles ONLY that pane (multiple
+            // panes can be open at once), rail visible whenever panes exist.
+            const vt = new Set();
+            for (const tid of Object.keys(terminals)) {
+                const info = terminals[tid];
+                const sn = info && info.juliaId ? String(info.juliaId) : null;
+                const ent = sn ? tabEntries().find(e => e.sid === sn && e.kind === 'terminal') : null;
+                const parent = ent ? ent.parent : (info ? info.parentSession : null);
+                const isChildPanel = !!((info && info.splitParent) ||
+                    (parent && window.__compoundId && String(parent) === String(window.__compoundId) &&
+                     String(info.relation || '') === 'child'));
+                if (!isChildPanel) vt.add(tid);
+            }
+            let ve = false, vb = false, vp = false, vw = false, vf = false;
+            for (const b of Object.values(browserTabs || {})) {
+                const u = String((b && b.url) || '');
+                if (u.startsWith('editor:') || u.includes('typst:')) ve = true;
+                else if (u.includes('/viewer/')) vp = true;
+                else if (u.startsWith('world')) vw = true;
+                else if (u.startsWith('filetree:')) vf = true;
+                else vb = true;
+            }
+            const hasPanes = vt.size > 0 || ve || vb || vp || vw || vf;
+            rail.classList.toggle('has-folds', hasPanes);
             rail.classList.remove('has-siblings');
-            if (hasFolds) {
-                const addSeg = (label, title, onClick) => {
+            if (hasPanes) {
+                const addSeg = (label, key, folded, title, onClick) => {
                     const b = document.createElement('button');
                     b.type = 'button';
-                    b.className = 'sibling-fold-seg';
+                    b.className = 'sibling-fold-seg' + (folded ? ' folded' : ' open');
+                    b.dataset.foldKey = key;
                     const lb = document.createElement('span');
                     lb.className = 'fold-seg-label';
                     lb.textContent = label;
@@ -5963,24 +6011,48 @@
                     b.addEventListener('click', onClick);
                     rail.appendChild(b);
                 };
+                const toggleKey = (key, folded) => {
+                    if (folded) unfoldPaneToggle(key);
+                    else setPaneFolded(key, true);
+                };
+                for (const tid of vt) {
+                    const tinfo = terminals[tid];
+                    const fk = terminalFoldKey(tid);
+                    const f = foldedPanes.has(fk);
+                    addSeg('TERMINAL', fk, f,
+                           ((tinfo && tinfo.name) || 'Terminal') + (f ? ' — folded, click to open' : ' — open, click to fold'),
+                           () => toggleKey(fk, f));
+                }
+                const kindVisible = { editor: ve, browser: vb, pdf: vp, world: vw, filetree: vf };
                 for (const d of FOLDABLE_CENTER_PANES) {
-                    if (d.kind === 'terminal') {
-                        for (const fk of foldedPanes) {
-                            if (!isTerminalFoldKey(fk)) continue;
-                            const tid = fk.slice('terminal:'.length);
-                            const tinfo = terminals[tid];
-                            addSeg('TERMINAL',
-                                   ((tinfo && tinfo.name) || 'Terminal') + ' — click to unfold',
-                                   () => unfoldPaneExclusive(fk));
-                        }
-                        continue;
-                    }
-                    if (!foldedPanes.has(d.kind)) continue;
-                    addSeg(d.label.toUpperCase(), d.label + ' — click to unfold',
-                           () => unfoldPaneExclusive(d.kind));
+                    if (d.kind === 'terminal' || !kindVisible[d.kind]) continue;
+                    const f = foldedPanes.has(d.kind);
+                    addSeg(d.label.toUpperCase(), d.kind, f,
+                           d.label + (f ? ' — folded, click to open' : ' — open, click to fold'),
+                           () => toggleKey(d.kind, f));
                 }
             }
             syncPhantomLayout();
+        }
+        // Toggle ONE pane (no exclusivity): unfolded -> folded, folded -> open.
+        function unfoldPaneToggle(key) {
+            const kind = foldKindOfKey(key);
+            if (isTerminalFoldKey(key)) {
+                const tid = key.slice('terminal:'.length);
+                const tinfo = terminals[tid];
+                if (tinfo && tinfo.splitParent && typeof switchToTerminal === 'function') {
+                    switchToTerminal(tinfo.splitParent);
+                    activeSplitId = tinfo.juliaId || activeSplitId;
+                    if (typeof applySplitLayout === 'function') applySplitLayout();
+                } else if (tinfo && typeof switchToTerminal === 'function') {
+                    switchToTerminal(tid);
+                }
+                setPaneFolded(key, false);
+            } else {
+                setPaneFolded(key, false);
+            }
+            const ws = document.querySelector('.workspace');
+            if (ws) ws.classList.remove('fold-parent', 'fold-host');
         }
         function setPaneFolded(key, folded) {
             const ws = document.querySelector('.workspace');
