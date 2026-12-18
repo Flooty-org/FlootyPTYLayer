@@ -1870,9 +1870,22 @@
             padding: 24px;
         }
         #phantomLayout[hidden] { display: none; }
-        /* Phantom owns the center: hide the empty terminal container so no
-           sliver remains beside it and chat/workspace stay docked right. */
-        .workspace.phantom-active #terminal-container { display: none !important; }
+        /* Phantom owns the center: collapse the terminal container to zero
+           width (never display:none — that would abort the slide transition
+           and make the left-rail toggle snap shut/open). */
+        .workspace.phantom-active #terminal-container {
+            max-width: 0 !important;
+            min-width: 0 !important;
+            margin: 0 !important;
+            border-width: 0 !important;
+            opacity: 0 !important;
+            pointer-events: none !important;
+        }
+        @keyframes phantomIn {
+            from { opacity: 0; transform: translateY(4px); }
+            to { opacity: 1; transform: none; }
+        }
+        #phantomLayout:not([hidden]) { animation: phantomIn 0.2s ease; }
         /* Arena phantom: occupies the split column inside a child frame
            when all its split children are folded. */
         #arenaPhantom {
@@ -1947,7 +1960,7 @@
                flex column; only .fold-seg-label inside is vertical. */
             writing-mode: horizontal-tb;
             cursor: pointer;
-            transition: color 0.2s ease, background 0.2s ease;
+            transition: color 0.2s ease, background 0.2s ease, opacity 0.2s ease;
             display: flex;
             flex-direction: column;
             align-items: center;
