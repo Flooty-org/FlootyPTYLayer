@@ -5971,11 +5971,19 @@
             }
         }
         function activeChatInfo() {
+            const cc = window.__childCompoundState;
+            const chatOwner = window.__ccPanelOwner ? window.__ccPanelOwner('chat') : 'parent';
+            if (cc && chatOwner === 'parent') {
+                const topDrv = String(window.__driverId || '');
+                if (topDrv && chatTabs[topDrv]) return chatTabs[topDrv];
+                if (CHAT_SESSION_ID && chatTabs[CHAT_SESSION_ID]) return chatTabs[CHAT_SESSION_ID];
+                return CHAT_ONLY;
+            }
             // A nested child compound frame has its OWN driver chat. Use it
             // unless a child-compound chat sibling is explicitly focused.
             const parentDriverChat = activeChatId && window.__driverId &&
                 String(activeChatId) === String(window.__driverId);
-            if (window.__childCompoundState && !(activeChatId && !parentDriverChat)) {
+            if (cc && chatOwner === 'child' && !(activeChatId && !parentDriverChat)) {
                 const cfd = String(window.__childFrameDriver || '');
                 if (cfd && chatTabs[cfd]) return chatTabs[cfd];
             }
@@ -6478,33 +6486,40 @@
         let _ccFrameFetchSeq = 0;
         let _ccCurrentPanelKey = 'parent';
         const _ccPanelStates = { parent: null };
+        let _ccWorkspaceOwner = 'parent';
+        let _ccChatOwner = 'parent';
         window.__ccApplyingPanels = false;
+        window.__ccWorkspaceOwner = () => _ccWorkspaceOwner;
+        window.__ccChatOwner = () => _ccChatOwner;
+        window.__ccPanelOwner = which => {
+            if (!window.__childCompoundState) return 'parent';
+            return which === 'workspace' ? _ccWorkspaceOwner : _ccChatOwner;
+        };
+        window.__ccPanelIsChildFrame = which => {
+            if (!window.__childCompoundState) return false;
+            return (which === 'workspace' ? _ccWorkspaceOwner : _ccChatOwner) === 'child';
+        };
         function _ccPanelSnapshot() {
             const wp = document.getElementById('workspacePanel');
             const cp = document.getElementById('thinkingPanel');
             return { workspace: !!(wp && !wp.classList.contains('closed')),
                      chat: !!(cp && !cp.classList.contains('closed')) };
         }
+        function _ccChildState() {
+            return _ccPanelStates[_ccCurrentPanelKey] ||
+                (_ccPanelStates[_ccCurrentPanelKey] = { chat: false, workspace: false });
+        }
         function _ccRecordPanel(which, open) {
             if (window.__ccApplyingPanels) return;
-            const key = _ccCurrentPanelKey || 'parent';
+            const owner = window.__ccPanelOwner ? window.__ccPanelOwner(which) : 'parent';
+            const key = (window.__childCompoundState && owner === 'child' && _ccCurrentPanelKey !== 'parent')
+                ? _ccCurrentPanelKey : 'parent';
             const st = _ccPanelStates[key] || (_ccPanelStates[key] = _ccPanelSnapshot());
             if (which === 'workspace' || which === 'chat') st[which] = !!open;
         }
         window.__ccRecordPanel = _ccRecordPanel;
         window.__ccIsChildFrame = () => _ccCurrentPanelKey !== 'parent';
-        function _ccApplyPanels(st) {
-            if (!st) return;
-            window.__ccApplyingPanels = true;
-            try {
-                if (typeof window.flootyChatSetOpen === 'function')
-                    window.flootyChatSetOpen(!!st.chat);
-                if (typeof window.flootyWorkspaceSetOpen === 'function')
-                    window.flootyWorkspaceSetOpen(!!st.workspace, false, !!st.workspace);
-            } finally { window.__ccApplyingPanels = false; }
-        }
-        function _ccReparentPanels(toChild) {
-            const ids = ['chatResizer', 'thinkingPanel', 'wsResizer', 'workspacePanel'];
+        function _ccReparentOne(ids, toChild) {
             const host = document.getElementById('childFramePanelHost');
             const rightRail = document.getElementById('rightFoldRail');
             for (const id of ids) {
@@ -6518,6 +6533,113 @@
                 }
             }
         }
+        function _ccReparentWorkspace(toChild) {
+            _ccReparentOne(['wsResizer', 'workspacePanel'], toChild);
+        }
+        function _ccReparentChat(toChild) {
+            _ccReparentOne(['chatResizer', 'thinkingPanel'], toChild);
+        }
+        function _ccApplyOnePanel(which, open) {
+            window.__ccApplyingPanels = true;
+            try {
+                if (which === 'workspace') {
+                    if (typeof window.flootyWorkspaceSetOpen === 'function')
+                        window.flootyWorkspaceSetOpen(!!open, false, false);
+                } else if (which === 'chat') {
+                    if (typeof window.flootyChatSetOpen === 'function')
+                        window.flootyChatSetOpen(!!open);
+                }
+            } finally { window.__ccApplyingPanels = false; }
+        }
+        function _ccApplyPanels(st) {
+            if (!st) return;
+            _ccApplyOnePanel('workspace', st.workspace);
+            _ccApplyOnePanel('chat', st.chat);
+        }
+        function _ccUpdateRailButton(btn, open, label) {
+            if (!btn) return;
+            btn.classList.toggle('open', !!open);
+            btn.classList.toggle('folded', !open);
+            btn.setAttribute('aria-pressed', open ? 'true' : 'false');
+            btn.title = (open ? 'Fold ' : 'Open ') + label;
+        }
+        function _ccSyncRailButtons() {
+            const outerWs = document.getElementById('workspaceRailToggle');
+            const outerChat = document.getElementById('chatRailToggle');
+            if (window.__childCompoundState) {
+                const ps = _ccPanelStates.parent || { workspace: false, chat: false };
+                _ccUpdateRailButton(outerWs, ps.workspace, 'workspace');
+                _ccUpdateRailButton(outerChat, ps.chat, 'chat');
+            } else {
+                const wp = document.getElementById('workspacePanel');
+                const cp = document.getElementById('thinkingPanel');
+                _ccUpdateRailButton(outerWs, !!(wp && !wp.classList.contains('closed')), 'workspace');
+                _ccUpdateRailButton(outerChat, !!(cp && !cp.classList.contains('closed')), 'chat');
+            }
+        }
+        function _ccRefreshChatPanel() {
+            try { if (typeof renderChatStreamTabs === 'function') renderChatStreamTabs(activeChatInfo()); } catch (_) {}
+            try { if (typeof renderActiveAgentChat === 'function') renderActiveAgentChat(); } catch (_) {}
+            try { if (typeof restoreAssistDraft === 'function') restoreAssistDraft(activeChatInfo()); } catch (_) {}
+        }
+        function _ccSetPanelForFrame(which, frame, open) {
+            if (!window.__childCompoundState) return false;
+            const ps = _ccPanelStates.parent || (_ccPanelStates.parent = _ccPanelSnapshot());
+            const cs = _ccChildState();
+            if (frame === 'parent') {
+                if (which === 'workspace') {
+                    if (open) cs.workspace = false;
+                    ps.workspace = !!open;
+                    _ccWorkspaceOwner = 'parent';
+                    _ccReparentWorkspace(false);
+                } else {
+                    if (open) cs.chat = false;
+                    ps.chat = !!open;
+                    _ccChatOwner = 'parent';
+                    _ccReparentChat(false);
+                }
+            } else {
+                if (which === 'workspace') {
+                    if (open) ps.workspace = false;
+                    cs.workspace = !!open;
+                    _ccWorkspaceOwner = 'child';
+                    _ccReparentWorkspace(true);
+                } else {
+                    if (open) ps.chat = false;
+                    cs.chat = !!open;
+                    _ccChatOwner = 'child';
+                    _ccReparentChat(true);
+                }
+            }
+            _ccApplyOnePanel(which, !!open);
+            if (open) {
+                if (which === 'workspace') {
+                    if (window.flootyWorkspaceRefresh) {
+                        setTimeout(function () {
+                            try { window.flootyWorkspaceRefresh(); } catch (_) {}
+                        }, 0);
+                    }
+                } else {
+                    _ccRefreshChatPanel();
+                }
+            } else if (which === 'chat') {
+                _ccRefreshChatPanel();
+            }
+            _ccSyncRailButtons();
+            try { syncChildCompoundFrame(); } catch (_) {}
+            return true;
+        }
+        window.__ccSetPanelForFrame = _ccSetPanelForFrame;
+        window.__ccRailClick = function (which) {
+            if (!window.__childCompoundState) return false;
+            const ps = _ccPanelStates.parent || (_ccPanelStates.parent = _ccPanelSnapshot());
+            return _ccSetPanelForFrame(which, 'parent', !ps[which]);
+        };
+        window.__ccClickInnerPanel = function (which) {
+            if (!window.__childCompoundState) return false;
+            const cs = _ccChildState();
+            return _ccSetPanelForFrame(which, 'child', !cs[which]);
+        };
         function _ccEnsureChildChat(driver, ctx) {
             if (!driver || chatTabs[driver]) return;
             chatTabs[driver] = {
@@ -6555,12 +6677,11 @@
                 window.__childFrameCompoundId = ctx.compound;
                 _ccEnsureChildChat(ctx.driver, ctx);
                 const ps = _ccPanelStates[key] || { workspace: false };
-                if (ps.workspace && window.flootyWorkspaceRefresh) {
+                const owner = window.__ccPanelOwner ? window.__ccPanelOwner('workspace') : 'parent';
+                if (ps.workspace && owner === 'child' && window.flootyWorkspaceRefresh) {
                     try { window.flootyWorkspaceRefresh(rep); } catch (_) {}
                 }
-                try { if (typeof renderChatStreamTabs === 'function') renderChatStreamTabs(activeChatInfo()); } catch (_) {}
-                try { if (typeof renderActiveAgentChat === 'function') renderActiveAgentChat(); } catch (_) {}
-                try { if (typeof restoreAssistDraft === 'function') restoreAssistDraft(activeChatInfo()); } catch (_) {}
+                _ccRefreshChatPanel();
             }).catch(function () { retry(); });
         }
         function syncChildCompoundFrame() {
@@ -6574,22 +6695,30 @@
                 window.__ccOpenKids = 0;
                 const leftRail = document.getElementById('childCompoundRailLeft');
                 const rightRail = document.getElementById('childCompoundRailRight');
-                // Own per-frame panel state: moving into a child compound frame
-                // saves the parent frame's panel state and opens the child's
-                // (isolated) chat/workspace panels in its own frame host.
+                // Workspace/chat ownership is per tree node. Entering a child
+                // frame keeps the parent's panels attached to the parent; the
+                // child's panels stay closed until the inner rail opens them.
                 const newKey = st ? ('child:' + (st.parentId || 'c')) : 'parent';
                 if (newKey !== _ccCurrentPanelKey) {
-                    if (_ccCurrentPanelKey === 'parent') {
-                        if (!_ccPanelStates.parent) _ccPanelStates.parent = _ccPanelSnapshot();
-                    } else {
-                        _ccPanelStates[_ccCurrentPanelKey] = _ccPanelSnapshot();
-                    }
-                    _ccCurrentPanelKey = newKey;
+                    const oldKey = _ccCurrentPanelKey;
                     if (st) {
-                        _ccReparentPanels(true);
-                        const ps = _ccPanelStates[newKey] ||
-                            (_ccPanelStates[newKey] = { chat: false, workspace: false });
-                        _ccApplyPanels(ps);
+                        if (oldKey === 'parent') {
+                            _ccPanelStates.parent = _ccPanelSnapshot();
+                        } else {
+                            _ccPanelStates[oldKey] = _ccPanelSnapshot();
+                            const ocs = _ccPanelStates[oldKey];
+                            if (ocs) { ocs.workspace = false; ocs.chat = false; }
+                            _ccWorkspaceOwner = 'parent';
+                            _ccChatOwner = 'parent';
+                            const ps0 = _ccPanelStates.parent || (_ccPanelStates.parent = _ccPanelSnapshot());
+                            _ccReparentWorkspace(false);
+                            _ccReparentChat(false);
+                            _ccApplyOnePanel('workspace', !!ps0.workspace);
+                            _ccApplyOnePanel('chat', !!ps0.chat);
+                        }
+                        _ccCurrentPanelKey = newKey;
+                        if (!_ccPanelStates[newKey])
+                            _ccPanelStates[newKey] = { chat: false, workspace: false };
                         const rep = (st.active && st.active.sid) ||
                             (st.siblings.find(e => e.sid) || {}).sid || '';
                         window.__childFrameRepSid = String(rep || '');
@@ -6598,23 +6727,35 @@
                         window.__childFrameDriver = '';
                         window.__childFrameCompoundId = '';
                         _ccFetchFrameContext(String(rep || ''), newKey, st.parentId || '');
+                        _ccRefreshChatPanel();
+                        try { syncSiblingFoldRail(); } catch (_) {}
                     } else {
-                        _ccReparentPanels(false);
+                        _ccCurrentPanelKey = newKey;
+                        if (oldKey !== 'parent') {
+                            _ccPanelStates[oldKey] = _ccPanelSnapshot();
+                            const cs = _ccPanelStates[oldKey];
+                            if (cs) { cs.workspace = false; cs.chat = false; }
+                        }
+                        _ccWorkspaceOwner = 'parent';
+                        _ccChatOwner = 'parent';
+                        _ccReparentWorkspace(false);
+                        _ccReparentChat(false);
                         window.__childFrameContext = null;
                         window.__childFrameDriver = '';
                         window.__childFrameCompoundId = '';
                         window.__childFrameRepSid = '';
                         _ccFrameFetchSeq++;
                         const ps = _ccPanelStates.parent || _ccPanelSnapshot();
-                        _ccApplyPanels(ps);
+                        _ccPanelStates.parent = ps;
+                        _ccApplyOnePanel('workspace', !!ps.workspace);
+                        _ccApplyOnePanel('chat', !!ps.chat);
                         if (ps.workspace && window.flootyWorkspaceRefresh) {
                             setTimeout(function () {
                                 try { window.flootyWorkspaceRefresh(); } catch (_) {}
                             }, 0);
                         }
-                        try { if (typeof renderChatStreamTabs === 'function') renderChatStreamTabs(activeChatInfo()); } catch (_) {}
-                        try { if (typeof renderActiveAgentChat === 'function') renderActiveAgentChat(); } catch (_) {}
-                        try { if (typeof restoreAssistDraft === 'function') restoreAssistDraft(activeChatInfo()); } catch (_) {}
+                        _ccRefreshChatPanel();
+                        try { syncSiblingFoldRail(); } catch (_) {}
                     }
                 } else if (st) {
                     const rep = (st.active && st.active.sid) || '';
@@ -6637,6 +6778,7 @@
                     rightRail.hidden = true;
                     leftRail.textContent = '';
                     rightRail.textContent = '';
+                    _ccSyncRailButtons();
                     return;
                 }
                 leftRail.hidden = false;
@@ -6676,13 +6818,12 @@
                 }
                 // Child frame right rail: toggles the CHILD compound's own
                 // chat/workspace panels (per-frame open state, no parent leakage).
+                const cs = _ccChildState();
                 const shared = [
                     { kind: 'workspace', glyph: '{ }', label: 'WORKSPACE',
-                      isOpen: () => { const p = document.getElementById('workspacePanel'); return !!(p && !p.classList.contains('closed')); },
-                      toggle: open => { if (window.flootyWorkspaceSetOpen) window.flootyWorkspaceSetOpen(open, true, true); } },
+                      isOpen: () => !!cs.workspace },
                     { kind: 'chat', glyph: '[ ]', label: 'CHAT',
-                      isOpen: () => { const p = document.getElementById('thinkingPanel'); return !!(p && !p.classList.contains('closed')); },
-                      toggle: open => { if (window.flootyChatSetOpen) window.flootyChatSetOpen(open); } },
+                      isOpen: () => !!cs.chat },
                 ];
                 for (const d of shared) {
                     const open = d.isOpen();
@@ -6701,11 +6842,15 @@
                     b.setAttribute('aria-pressed', open ? 'true' : 'false');
                     b.addEventListener('click', ev => {
                         ev.stopPropagation();
-                        d.toggle(!d.isOpen());
-                        try { syncChildCompoundFrame(); } catch (_) {}
+                        if (window.__ccClickInnerPanel) {
+                            window.__ccClickInnerPanel(d.kind);
+                        } else {
+                            try { syncChildCompoundFrame(); } catch (_) {}
+                        }
                     });
                     rightRail.appendChild(b);
                 }
+                _ccSyncRailButtons();
                 // Child compound terminal panes: one active child terminal
                 // is visible at a time; foreign (parent) terminals are hidden.
                 // Fold/unfold toggles the container with the same slide.
@@ -6746,6 +6891,7 @@
                         }
                     }
                 } catch (_) {}
+                _ccSyncRailButtons();
             } finally {
                 _ccSyncBusy = false;
             }
@@ -6774,15 +6920,21 @@
             // EXISTING sibling pane, click toggles ONLY that pane (multiple
             // panes can be open at once), rail visible whenever panes exist.
             const vt = new Set();
+            const ccParentSid = window.__childCompoundState
+                ? String(window.__childCompoundState.parentId || '') : '';
             for (const tid of Object.keys(terminals)) {
                 const info = terminals[tid];
                 // Left rail lists COMPOUND SIBLING panes only. Child sessions
                 // (nested under another session, incl. split children) live
                 // inside their parent's frame/arena, not as sibling segments;
                 // a SIBLING split beside its peer still gets a segment.
+                // While a child compound frame is active, its parent session
+                // is represented by that inset frame, not as a duplicate
+                // outer-rail pane.
                 const rel = String((info && info.relation) || '');
                 const isChildPanel = !!rel && (rel === 'child' || (info.splitParent && rel !== 'sibling')) ||
                     !!(info && info.splitParent && rel === '');
+                if (ccParentSid && info && String(info.juliaId || '') === ccParentSid) continue;
                 if (!isChildPanel) vt.add(tid);
             }
             let ve = false, vb = false, vp = false, vw = false, vf = false;
@@ -9041,12 +9193,16 @@
             const info = activeChatInfo();
             pushChat(info, 'user', text);
             reportChatInteraction('submit');
-            const cfd = window.__childCompoundState
+            const ccChat = window.__childCompoundState;
+            const chatOwner = window.__ccPanelOwner ? window.__ccPanelOwner('chat') : 'parent';
+            const cfd = (ccChat && chatOwner === 'child')
                 ? String(window.__childFrameDriver || '') : '';
             let targetSid = (sharedSiblingHostId && activeBrowserId) ? null :
                 (activeBrowserId || activeChatId ||
                 ((!activeTerminalId || !terminals[activeTerminalId]) ? CHAT_SESSION_ID : null));
-            if (cfd) {
+            if (ccChat && chatOwner === 'parent') {
+                targetSid = String(window.__driverId || CHAT_SESSION_ID || targetSid || '');
+            } else if (cfd) {
                 if (activeChatId && chatTabs[activeChatId] && !chatTabs[activeChatId].compoundDriver &&
                     String(activeChatId) !== String(window.__driverId)) targetSid = activeChatId;
                 else targetSid = cfd;
@@ -9055,7 +9211,7 @@
       text: text, tab: activeTerminalId,
       // The focused pane's SESSION: the instruction goes to that session's
       // agent, not to whichever session is globally active.
-      terminal_session_id: cfd ? '' : focusedSessionId(),
+      terminal_session_id: (cfd || (ccChat && chatOwner === 'parent')) ? '' : focusedSessionId(),
       // A child compound routes to its OWN driver chat; siblings within it
       // share that chat, never the parent compound's.
       session_id: targetSid,
@@ -10472,15 +10628,20 @@
             let fileSearchTerm = '';
             let fileSearchSeq = 0;
             const currentTerminalId = () => {
-                // A nested child compound frame resolves its workspace through
-                // one of its own sibling sessions (each maps to the child
-                // compound's workspace, never the parent compound's).
+                // Workspace is attached to the node that owns the panel:
+                // child owner -> child compound, parent owner -> top compound.
                 const cc = window.__childCompoundState;
                 if (cc) {
-                    const rep = window.__childFrameRepSid ||
-                        (cc.active && cc.active.sid) ||
-                        ((cc.siblings.find(e => e.sid) || {}).sid) || '';
-                    if (rep) return String(rep);
+                    const owner = window.__ccPanelOwner ? window.__ccPanelOwner('workspace') : 'parent';
+                    if (owner === 'child') {
+                        const rep = window.__childFrameRepSid ||
+                            (window.__childFrameContext && window.__childFrameContext.compound) ||
+                            (cc.active && cc.active.sid) ||
+                            ((cc.siblings.find(e => e.sid) || {}).sid) || '';
+                        if (rep) return String(rep);
+                    } else if (window.__compoundId) {
+                        return String(window.__compoundId);
+                    }
                 }
                 if (activeBrowserId && browserTabs[activeBrowserId]) {
                     const info = browserTabs[activeBrowserId];
@@ -10690,7 +10851,7 @@
             const setOpen = (open, persist = true, refreshOnOpen = true) => {
                 const wasOpen = !panel.classList.contains('closed');
                 if (persist) {
-                    if (!(window.__ccIsChildFrame && window.__ccIsChildFrame())) {
+                    if (!(window.__ccPanelIsChildFrame && window.__ccPanelIsChildFrame('workspace'))) {
                         workspaceUserCollapsed = !open;
                         try { localStorage.setItem(WORKSPACE_COLLAPSED_KEY, String(workspaceUserCollapsed)); } catch (_) {}
                     }
@@ -11109,6 +11270,7 @@
                 if (search) { search.value = ''; searchQuery = ''; }
             };
             if (rail) rail.addEventListener('click', () => {
+                if (window.__ccRailClick && window.__ccRailClick('workspace')) return;
                 const openNow = !panel.classList.contains('closed');
                 setOpen(!openNow);
             });
@@ -11227,7 +11389,7 @@
             const closeBtn = document.getElementById('chatCloseBtn');
             if (!panel || !rail) return;
             const setOpen = open => {
-                const inChildFrame = !!(window.__ccIsChildFrame && window.__ccIsChildFrame());
+                const inChildFrame = !!(window.__ccPanelIsChildFrame && window.__ccPanelIsChildFrame('chat'));
                 panel.classList.toggle('closed', !open);
                 panel.setAttribute('aria-hidden', String(!open));
                 if (resizer) resizer.hidden = !open;
@@ -11250,6 +11412,7 @@
             window.flootyChatCloseFully = () => setOpen(false);
             if (closeBtn) closeBtn.addEventListener('click', () => window.flootyChatCloseFully && window.flootyChatCloseFully());
             rail.addEventListener('click', () => {
+                if (window.__ccRailClick && window.__ccRailClick('chat')) return;
                 const openNow = !panel.classList.contains('closed');
                 setOpen(!openNow);
             });
