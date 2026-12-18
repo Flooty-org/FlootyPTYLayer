@@ -4041,7 +4041,11 @@
         }
         function terminalIsChild(info) {
             if (!info) return false;
-            return String(info.relation || '') === 'child' || !!info.splitParent || terminalIsChildOfChat(info);
+            const rel = String(info.relation || '');
+            // SIBLING is a peer interface (full-frame) even when the arena
+            // places it beside its parent; never treat it as a child frame.
+            if (rel === 'sibling') return false;
+            return rel === 'child' || !!info.splitParent || terminalIsChildOfChat(info);
         }
         function terminalChatCompound(info) {
             if (!info) return false;
@@ -4650,6 +4654,18 @@
                 return all.find(e => e.kind === 'terminal' && e.xterm === activeTerminalId);
             return all.find(e => e.kind === 'chat' && e.chat === CHAT_SESSION_ID) ||
                    all[0] || null;
+        }
+        // Session id of the ACTIVE node (whatever its type) — the parent for
+        // a CHILD spawn (child is nested under the active session itself).
+        function activeSessionSid() {
+            const cur = currentEntry(tabEntries());
+            if (cur && cur.sid) return String(cur.sid);
+            if (activeChatId) return String(activeChatId);
+            if (activeBrowserId) return String(activeBrowserId);
+            if (activeTerminalId && terminals[activeTerminalId] &&
+                terminals[activeTerminalId].juliaId)
+                return String(terminals[activeTerminalId].juliaId);
+            return CHAT_SESSION_ID || '';
         }
 
         function chainOf(e, all) {
@@ -5496,7 +5512,8 @@
                 // pane in the parent's tab) and must not take the active slot.
                 tab: terminalId,
                 focus: !terminals[terminalId].splitParent,
-                parent_session: terminals[terminalId].parentSession || ''
+                parent_session: terminals[terminalId].parentSession || '',
+                relation: terminals[terminalId].relation || ''
             });
 
             callJulia('terminal_create', data).then(result => {
@@ -11809,8 +11826,7 @@
         "Spawn a child session from the split radial: terminal/SSH become a split pane; chat/browser become child tabs."
         function spawnSplitSession(kind, opts) {
             opts = opts || {};
-            const parentSid = activeChatId ||
-                (terminals[activeTerminalId] || {}).juliaId || CHAT_SESSION_ID || '';
+            const parentSid = activeSessionSid();
             if (kind === 'chat') {
                 callJulia('flootyNewChildChat', JSON.stringify({
                     parent_id: parentSid, name: 'Chat'
@@ -11993,16 +12009,15 @@
             }
             if (parentTab) {
                 switchToTerminal(parentTab);
-                // Sibling nodes parent under the COMPOUND, not under the
-                // terminal pane they happen to sit beside in the arena.
+                // A SIBLING has the SAME PARENT as the active node (never
+                // re-parented under the compound when the active node is a
+                // child of another session).
                 splitTerminal('vertical', Object.assign({}, opts,
                     { parentId: parentTab, relation: 'sibling',
-                      parentSession: window.__compoundId || parent || null }));
+                      parentSession: parent || null }));
             } else {
-                const siblingParent = (window.__compoundId &&
-                    (!parent || parent === window.__compoundId)) ? window.__compoundId : parent;
                 createTerminal(Object.assign({}, opts,
-                    { parentSession: siblingParent, relation: 'sibling',
+                    { parentSession: parent, relation: 'sibling',
                       name: opts.name || ('session ' + terminalCounter++) }));
             }
         }
@@ -12081,8 +12096,7 @@
                 }
                 return;
             }
-            const parentSid = activeChatId ||
-                (terminals[activeTerminalId] || {}).juliaId || CHAT_SESSION_ID || '';
+            const parentSid = activeSessionSid();
             if (kind === 'browser') {
                 flootyPrompt('URL', 'https://example.com', 'https://example.com')
                     .then(function (url) {

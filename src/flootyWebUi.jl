@@ -1355,10 +1355,12 @@ empty means the root chat.
 """
 function runSessionTerminalHooks!(sess; parent_id::AbstractString = "",
                                 kind::Symbol = :terminal,
-                                remote::AbstractString = "")
+                                remote::AbstractString = "",
+                                relation::AbstractString = "")
     for f in copy(SESSION_TERMINAL_HOOKS)
         try
-            Base.invokelatest(f, sess, String(parent_id), Symbol(kind), String(remote))
+            Base.invokelatest(f, sess, String(parent_id), Symbol(kind), String(remote),
+                              String(relation))
         catch err
             @debug "flootyWebUi: session-terminal hook failed" exception = err
         end
@@ -2391,14 +2393,16 @@ function handleTerminalCreate(cmd::Cmd = defaultTerminalCmd();
                               focus::Bool = true,
                               parent_id::AbstractString = "",
                               kind::Symbol = :terminal,
-                              remote::AbstractString = "")
+                              remote::AbstractString = "",
+                              relation::AbstractString = "")
     sess = startReplSession(cmd; rows = rows, cols = cols, waitPrompt = false)
     id, _entry = registerAdoptedSession!(sess; replay = true, tab = tab, focus = focus)
     # Session-tree insertion, workspace wiring, monitors, and agent startup can
     # scan tails or touch the workspace. None of that should run on the UI
     # thread while the user is waiting to type in the new tab.
     @async try
-        runSessionTerminalHooks!(sess; parent_id = parent_id, kind = kind, remote = remote)
+        runSessionTerminalHooks!(sess; parent_id = parent_id, kind = kind,
+                                  remote = remote, relation = relation)
     catch err
         @debug "flootyWebUi: async session-terminal hooks failed" exception = err
     end
@@ -3681,10 +3685,12 @@ function registerTerminalBindings!(wv)
             parent_id = jsonStr(payload, :parent_session)
             kind = :terminal
             remote = jsonStr(payload, :remote)
+            relation = jsonStr(payload, :relation)
             jsonCreated(handleTerminalCreate(cmd; rows = rows, cols = cols,
                                              tab = tab, focus = focus,
                                              parent_id = parent_id,
-                                             kind = kind, remote = remote))
+                                             kind = kind, remote = remote,
+                                             relation = relation))
         catch err
             @error "flootyWebUi: terminal_create failed" exception = (err, catch_backtrace())
             errorJson(sprint(showerror, err))
