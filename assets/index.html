@@ -216,8 +216,9 @@
         }
         ::-webkit-scrollbar-corner,
         ::-webkit-scrollbar-button { background: transparent; display: none; }
-        * { scrollbar-width: thin; scrollbar-color: transparent transparent; }
-        *:hover { scrollbar-color: rgba(255, 255, 255, 0.24) transparent; }
+        /* Do NOT set scrollbar-width/scrollbar-color here: WebKit treats that
+           as a native-scrollbar request and paints an opaque track over the
+           custom transparent lane. */
 
         /* Title bar — flat, separated by a hairline only */
         .titlebar {
