@@ -560,7 +560,7 @@
             overflow: hidden;
             text-overflow: ellipsis;
         }
-        /* Session-type chooser (Ctrl+Shift+T child / Ctrl+Shift+R root). */
+        /* Session-type chooser (Ctrl+Shift+T sibling / Ctrl+Shift+R root). */
         .session-chooser {
             position: fixed;
             inset: 0;
@@ -1257,6 +1257,7 @@
             background: rgba(255, 255, 255, 0.035);
             padding: 8px;
             margin-bottom: 6px;
+            cursor: pointer;
         }
         .folder-item:hover { background: rgba(255, 255, 255, 0.06); }
         .folder-item.attention {
@@ -2911,7 +2912,7 @@
     <!-- Agent feedback popups (Warp ambient-agent style glass stack) -->
     <div id="agentPopups"></div>
 
-    <!-- Session-type chooser: Ctrl+Shift+T (child) / Ctrl+Shift+R (root). -->
+    <!-- Session-type chooser: Ctrl+Shift+T (sibling) / Ctrl+Shift+R (root). -->
     <div id="sessionChooser" class="session-chooser" hidden>
         <div id="sessionWheel" class="session-wheel" role="menu">
             <div id="sessionChooserTitle" class="session-wheel-title">Spawn child session</div>
@@ -4250,7 +4251,7 @@
             const before = new Set(Object.keys(terminals));
             const parentSid = (terminals[parentId] || {}).juliaId || '';
             createTerminal({ noTab: true, splitParent: parentId,
-                             parentSession: parentSid,
+                             parentSession: opts.parentSession || parentSid,
                              relation: opts.relation || 'child',
                              name: opts.name || ('child ' + terminalCounter++),
                              kind: opts.kind, remote: opts.remote,
@@ -4957,6 +4958,17 @@
             setTimeout(() => { try { _activeInfo.fitAddon.fit(); } catch (e) {} }, 0);
 
             activeTerminalId = terminalId;
+            // Activating a folded terminal (tree map / shortcut) unfolds it.
+            try {
+                const _fk = terminalFoldKey(terminalId);
+                if (foldedPanes.has(_fk)) {
+                    foldedPanes.delete(_fk);
+                    const _fp = document.getElementById(terminalId);
+                    _fp && _fp.classList.remove('is-folded');
+                    const _wsF = document.querySelector('.workspace');
+                    _wsF && _wsF.classList.toggle('pane-folded-terminal', allTerminalPanelsFolded());
+                }
+            } catch (_) {}
             restoreAssistDraft(terminals[terminalId]);
             updateStatusBar();
             renderActiveProgress();
@@ -6198,12 +6210,13 @@
             const vt = new Set();
             for (const tid of Object.keys(terminals)) {
                 const info = terminals[tid];
-                const sn = info && info.juliaId ? String(info.juliaId) : null;
-                const ent = sn ? tabEntries().find(e => e.sid === sn && e.kind === 'terminal') : null;
-                const parent = ent ? ent.parent : (info ? info.parentSession : null);
-                const isChildPanel = !!((info && info.splitParent) ||
-                    (parent && window.__compoundId && String(parent) === String(window.__compoundId) &&
-                     String(info.relation || '') === 'child'));
+                // Left rail lists COMPOUND SIBLING panes only. Child sessions
+                // (nested under another session, incl. split children) live
+                // inside their parent's frame/arena, not as sibling segments;
+                // a SIBLING split beside its peer still gets a segment.
+                const rel = String((info && info.relation) || '');
+                const isChildPanel = !!rel && (rel === 'child' || (info.splitParent && rel !== 'sibling')) ||
+                    !!(info && info.splitParent && rel === '');
                 if (!isChildPanel) vt.add(tid);
             }
             let ve = false, vb = false, vp = false, vw = false, vf = false;
@@ -6290,6 +6303,19 @@
                 const panel = document.getElementById(tid);
                 panel && panel.classList.toggle('is-folded', !!folded);
                 ws && ws.classList.toggle('pane-folded-terminal', allTerminalPanelsFolded());
+                if (folded && activeTerminalId === tid) {
+                    // Folding the active terminal must never leave the
+                    // container showing an empty slot: reveal the next
+                    // unfolded terminal sibling if one exists (if none, the
+                    // container collapses and the phantom takes over).
+                    const next = Object.keys(terminals).find(x =>
+                        x !== tid && !terminals[x].splitParent &&
+                        !foldedPanes.has(terminalFoldKey(x)));
+                    if (next) {
+                        switchToTerminal(next);
+                        return;
+                    }
+                }
                 if (!folded) {
                     const c = document.getElementById('terminal-container');
                     if (wasAllFolded && c && siblingHostEl === c) restoreSiblingHostFlex();
@@ -10558,7 +10584,13 @@
                     mutate('workspacePinRoot', { terminal_id: currentTerminalId(), folder_id: id, pinned: !pinned });
                     return;
                 }
-                if (!chip) return;
+                if (!chip) {
+                    // Clicking anywhere on the folder row (name/icon/path)
+                    // expands or collapses its file tree too.
+                    const toggle = row.querySelector('[data-tree-toggle]');
+                    if (toggle) toggleFolderTree(toggle);
+                    return;
+                }
                 mutate('workspaceTogglePermission', { terminal_id: currentTerminalId(), folder_id: id, permission: chip.getAttribute('data-perm') });
             });
             refresh();
@@ -11611,9 +11643,11 @@
             if (!el || !title) return;
             title.textContent = sessionChooserMode === 'root'
                 ? 'New root session'
-                : (sessionChooserMode === 'split' || sessionChooserMode === 'sibling')
+                : sessionChooserMode === 'sibling'
                     ? 'Sibling session'
-                    : 'Spawn child session';
+                    : sessionChooserMode === 'split'
+                        ? 'Child session (split)'
+                        : 'Spawn child session';
             const split = el.querySelector('[data-session-kind="split"]');
             // In split mode the TERMINAL item already means "split terminal";
             // root has no split option, child mode keeps the explicit item.
@@ -11959,11 +11993,16 @@
             }
             if (parentTab) {
                 switchToTerminal(parentTab);
+                // Sibling nodes parent under the COMPOUND, not under the
+                // terminal pane they happen to sit beside in the arena.
                 splitTerminal('vertical', Object.assign({}, opts,
-                    { parentId: parentTab, relation: 'sibling' }));
+                    { parentId: parentTab, relation: 'sibling',
+                      parentSession: window.__compoundId || parent || null }));
             } else {
+                const siblingParent = (window.__compoundId &&
+                    (!parent || parent === window.__compoundId)) ? window.__compoundId : parent;
                 createTerminal(Object.assign({}, opts,
-                    { parentSession: parent, relation: 'sibling',
+                    { parentSession: siblingParent, relation: 'sibling',
                       name: opts.name || ('session ' + terminalCounter++) }));
             }
         }
@@ -12136,9 +12175,10 @@
                 !['d', 'D', '∂', 'Î'].includes(e.key))) return;
             e.preventDefault();
             e.stopPropagation();
-            // Alt+D opens the child radial (terminal/SSH as a split pane);
-            // Alt+Shift+D opens the SIBLING radial (shares this compound's space).
-            openSessionChooser(e.shiftKey ? 'sibling' : 'split', 'vertical');
+            // Alt+D opens the split child radial (terminal/SSH as a split
+            // pane); Alt+Shift+D opens the CHILD radial (nested under the
+            // active session). SIBLINGS live on Ctrl+Shift+T.
+            openSessionChooser(e.shiftKey ? 'child' : 'split', 'vertical');
         }, true);
 
         // CAPTURE phase (like Alt+D above): CodeMirror/xterm consume these
@@ -12151,12 +12191,12 @@
                 e.preventDefault();
                 toggleSettingsPanel();
             }
-            // Ctrl+Shift+T: spawn a CHILD of the current session (e.g. a
-            // terminal inside the chat compound, sharing its space).
+            // Ctrl+Shift+T: spawn a SIBLING node (same parent / compound as
+            // the active session, sharing its space and workspace).
             if (e.ctrlKey && e.shiftKey && (e.key === 'T' || e.key === 't')) {
                 e.preventDefault();
                 e.stopPropagation();
-                openSessionChooser('child');
+                openSessionChooser('sibling');
             }
             // Ctrl+Shift+R remains the NEW ROOT chooser.
             if (e.ctrlKey && e.shiftKey && (e.key === 'R' || e.key === 'r')) {
