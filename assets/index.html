@@ -5790,10 +5790,17 @@
         }
         function terminalCenterVisible() {
             const c = document.getElementById('terminal-container');
-            if (!c || !visibleEl(c)) return false;
+            if (!c) return false;
+            // Judge by PANELS, not the container's computed display: in
+            // phantom-active state the container itself is display:none,
+            // so a container check latches the phantom on forever and a
+            // freshly spawned terminal stays invisible.
             return Object.keys(terminals).some(tid => {
+                if (foldedPanes.has(terminalFoldKey(tid))) return false;
                 const el = document.getElementById(tid);
-                return el && !foldedPanes.has(terminalFoldKey(tid)) && visibleEl(el);
+                if (!el) return false;
+                if (el.classList.contains('active') || el.classList.contains('split-child')) return true;
+                return visibleEl(el);
             });
         }
         function syncSiblingResizerVisibility() {
