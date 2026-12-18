@@ -8813,6 +8813,15 @@
                 const tag = statusOf(value);
                 dot.className = 'mp-dot ' + (tag === 'hot' ? 'hot' : tag === 'loading\u2026' ? 'loading' : tag === 'cold' ? 'cold' : '');
             }
+            function orderedGroups() {
+                if (!groups.length) return [];
+                const cur = String(value || '');
+                if (!cur) return groups;
+                const idx = groups.findIndex(g =>
+                    (g.models || []).some(n => sameModelName(n, cur)));
+                if (idx <= 0) return groups;
+                return [groups[idx]].concat(groups.slice(0, idx), groups.slice(idx + 1));
+            }
             function visibleEntries() {
                 const q = (search.value || '').trim().toLowerCase();
                 const out = [];
@@ -8821,7 +8830,7 @@
                 if (!q) out.push({ name: '', tag: null, group: '' });
                 if (groups.length) {
                     const seenDisplay = new Set();
-                    for (const g of groups) {
+                    for (const g of orderedGroups()) {
                         const models = g.models || [];
                         const gs = g.status || {};
                         for (const name of models) {
@@ -8853,7 +8862,10 @@
             }
             function renderList() {
                 const q = (search.value || '').trim().toLowerCase();
-                const RENDER_LIMIT = 200;
+                // Large enough to show every model in the common case (the
+                // OpenRouter list alone is ~450); a partial group is preserved
+                // below instead of being discarded when the cap is hit.
+                const RENDER_LIMIT = 600;
                 listEl.innerHTML = '';
                 const groupsSeen = new Set();
                 let rendered = 0;
@@ -8883,7 +8895,7 @@
                 }
                 const seenDisplay = new Set();
                 if (groups.length) {
-                    outer: for (const g of groups) {
+                    outer: for (const g of orderedGroups()) {
                         const gs = g.status || {};
                         const models = (g.models || []).filter(n => !q || String(n).toLowerCase().includes(q));
                         if (!models.length) continue;
@@ -8896,8 +8908,9 @@
                             h.textContent = g.name;
                           groupEl.appendChild(h);
                         }
+                        let hitLimit = false;
                         for (const name of models) {
-                            if (rendered >= RENDER_LIMIT) break outer;
+                            if (rendered >= RENDER_LIMIT) { hitLimit = true; break; }
                             const dk = displayModelName(name).toLowerCase();
                             if (dk && seenDisplay.has(dk)) continue;
                             dk && seenDisplay.add(dk);
@@ -8905,7 +8918,9 @@
                             groupEl.appendChild(buildOption(name, tag));
                             rendered++;
                         }
-                        listEl.appendChild(groupEl);
+                        if (groupEl.children.length > (g.name ? 1 : 0))
+                            listEl.appendChild(groupEl);
+                        if (hitLimit) break outer;
                     }
                 } else {
                     for (const name of available) {

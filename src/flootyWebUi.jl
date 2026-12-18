@@ -1083,6 +1083,9 @@ function setDefaultSessionType!(kind::AbstractString)
         copy(s)
     end
     Threads.@spawn try
+        while Threads.threadid() == 1
+            sleep(0.001)
+        end
         mkpath(dirname(SETTINGS_FILE[]))
         write(SETTINGS_FILE[], JSON.json(settings))
         SETTINGS_CACHE_MTIME[] = mtime(SETTINGS_FILE[])
@@ -2480,8 +2483,11 @@ function handleTerminalResize(id::String, rows::Integer, cols::Integer)
     # Resize runs off the main thread: resizePty! takes the PTY write lock and
     # shadowResize! takes the shadow-model lock. A maximize/drag while an SSH
     # session is writing can hold either, which froze the whole Julia UI.
-    @async begin
+    Threads.@spawn begin
         try
+            while Threads.threadid() == 1
+                sleep(0.001)
+            end
             resizePty!(entry.pty, Int(rows), Int(cols))
             shadowResize!(entry, Int(cols), Int(rows))
         catch e
@@ -4014,6 +4020,9 @@ function registerTerminalBindings!(wv)
                 # writeToPty sleep-loops up to 10s when the child's input buffer is
                 # full (large paste into a busy child). Do it off the UI thread.
                 Threads.@spawn try
+                    while Threads.threadid() == 1
+                        sleep(0.001)
+                    end
                     writeToPty(entry.pty, bytes; source = :user)
                     _fire_session_input_hooks!(entry, bytes)
                 catch err
@@ -4225,6 +4234,9 @@ function registerTerminalBindings!(wv)
                 SETTINGS_CACHE[] = copy(settings)
             end
             Threads.@spawn try
+                while Threads.threadid() == 1
+                    sleep(0.001)
+                end
                 mkpath(dirname(SETTINGS_FILE[]))
                 write(SETTINGS_FILE[], JSON.json(settings))
                 SETTINGS_CACHE_MTIME[] = mtime(SETTINGS_FILE[])
