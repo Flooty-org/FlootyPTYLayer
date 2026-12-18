@@ -197,14 +197,27 @@
         }
         .agent-popup-dismiss:hover { color: #fff; }
 
-        ::-webkit-scrollbar { width: 8px; }
-        ::-webkit-scrollbar-track { background: transparent; }
+        /* Scrollbars: a 2px hairline, hidden until the pointer is over the
+           scrollable surface; the lane stays transparent and narrow. */
+        ::-webkit-scrollbar { width: 6px; height: 6px; background: transparent; }
+        ::-webkit-scrollbar-track,
+        ::-webkit-scrollbar-track-piece { background: transparent; }
         ::-webkit-scrollbar-thumb {
-            background: rgba(255, 255, 255, 0.2);
-            border-radius: 4px;
+            background: transparent;
+            border: 2px solid transparent;
+            background-clip: content-box;
+            border-radius: 999px;
         }
-        ::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.3); }
-        * { scrollbar-width: thin; scrollbar-color: rgba(255,255,255,0.2) transparent; }
+        *:hover::-webkit-scrollbar-thumb,
+        ::-webkit-scrollbar-thumb:hover {
+            background: rgba(255, 255, 255, 0.24);
+            border: 2px solid transparent;
+            background-clip: content-box;
+        }
+        ::-webkit-scrollbar-corner,
+        ::-webkit-scrollbar-button { background: transparent; display: none; }
+        * { scrollbar-width: thin; scrollbar-color: transparent transparent; }
+        *:hover { scrollbar-color: rgba(255, 255, 255, 0.24) transparent; }
 
         /* Title bar — flat, separated by a hairline only */
         .titlebar {
@@ -1113,9 +1126,6 @@
         .folder-tree { margin: 0 0 4px 8px; padding: 2px 4px 6px 4px; border-left: none; max-height: 320px; overflow: auto; }
         .folder-tree[hidden] { display: none; }
         .folder-tree .file-tree-row { min-height: 22px; font-size: 11px; }
-        .file-tree-list::-webkit-scrollbar { width: 8px; height: 8px; }
-        .file-tree-list::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.12); border-radius: 4px; }
-        .file-tree-list::-webkit-scrollbar-track { background: transparent; }
 
         .workspace-sidebar {
             flex: none;
@@ -1868,7 +1878,7 @@
            pane even when there is nothing to scroll. Keep the lane (the terminal width
            must not shift when the scrollback grows) but make it ours. */
         .xterm .xterm-viewport::-webkit-scrollbar {
-            width: 12px;
+            width: 6px;
             background: transparent !important;
         }
         .xterm .xterm-viewport::-webkit-scrollbar-track,
@@ -1876,35 +1886,19 @@
             background: transparent !important;
         }
         .xterm .xterm-viewport::-webkit-scrollbar-thumb {
-            background: rgba(255, 255, 255, 0.16) !important;
-            border: 3px solid transparent !important;
+            background: transparent !important;
+            border: 2px solid transparent !important;
             background-clip: content-box !important;
-            border-radius: 6px !important;
+            border-radius: 999px !important;
         }
+        .xterm .xterm-viewport:hover::-webkit-scrollbar-thumb,
         .xterm .xterm-viewport::-webkit-scrollbar-thumb:hover {
-            background: rgba(255, 255, 255, 0.32) !important;
+            background: rgba(255, 255, 255, 0.26) !important;
+            border: 2px solid transparent !important;
             background-clip: content-box !important;
         }
         .xterm .xterm-viewport::-webkit-scrollbar-corner,
-        .xterm .xterm-viewport::-webkit-scrollbar-button { background: transparent !important; }
-
-        /* Scrollbars: dark, thin, and transparent when idle. macOS "always show
-           scroll bars" paints a bright track on this dark UI, and xterm's
-           viewport is `scroll` even before anything overflows. */
-        ::-webkit-scrollbar { width: 12px; height: 12px; }
-        ::-webkit-scrollbar-track { background: transparent; }
-        ::-webkit-scrollbar-thumb {
-            background: rgba(255, 255, 255, 0.16);
-            border: 3px solid transparent;
-            background-clip: content-box;
-            border-radius: 6px;
-        }
-        ::-webkit-scrollbar-thumb:hover {
-            background: rgba(255, 255, 255, 0.32);
-            background-clip: content-box;
-        }
-        ::-webkit-scrollbar-corner,
-        ::-webkit-scrollbar-button { background: transparent; display: none; }
+        .xterm .xterm-viewport::-webkit-scrollbar-button { background: transparent !important; display: none; }
 
         /* Activity rail — the per-session agent conversation (you / agent /
            thinking / system) plus the assist input at its foot. */
