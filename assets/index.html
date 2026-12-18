@@ -339,6 +339,83 @@
             min-height: 0;
             display: flex;
         }
+        .center-frame {
+            flex: 1 1 auto;
+            min-width: 0;
+            min-height: 0;
+            display: flex;
+            position: relative;
+            transition: margin 0.24s cubic-bezier(.22,.61,.36,1),
+                        border-color 0.24s ease, opacity 0.2s ease;
+        }
+        .center-panels {
+            flex: 1 1 auto;
+            min-width: 0;
+            min-height: 0;
+            display: flex;
+            position: relative;
+        }
+        .child-compound-rail {
+            flex: none;
+            width: 34px;
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
+            overflow: hidden;
+            background: rgba(255,255,255,0.012);
+        }
+        .child-compound-rail[hidden] { display: none; }
+        .child-compound-rail-left { border-right: 1px solid rgba(255,255,255,0.14); }
+        .child-compound-rail-right { border-left: 1px solid rgba(255,255,255,0.14); }
+        /* Child compound session (session with siblings) is INSET between the
+           parent frame's right and left rails. */
+        .workspace.child-compound-active .center-frame {
+            margin: 8px;
+            border: 1px solid rgba(255,255,255,0.18);
+            animation: childFrameIn 0.22s ease both;
+        }
+        @keyframes childFrameIn {
+            from { opacity: 0.55; transform: scale(0.992); }
+            to { opacity: 1; transform: none; }
+        }
+        /* Child compound center: parent pane is replaced by the child sibling
+           group, so hide the parent terminal panel and let child panes fill. */
+        .workspace.child-compound-active .terminal-container:not(.split) { display: none !important; }
+        .workspace.child-compound-active .terminal-container.split {
+            grid-template-columns: 1fr !important;
+        }
+        .workspace.child-compound-active .terminal-container.split .terminal-panel.active:not(.split-child) {
+            display: none !important;
+        }
+        .workspace.child-compound-active .terminal-container.split .terminal-panel.split-child {
+            grid-column: 1 !important;
+            margin: 0 !important;
+            border: 0 !important;
+        }
+        .workspace.child-compound-active .terminal-container.split .terminal-panel.split-child.is-folded {
+            display: none !important;
+        }
+        .workspace.child-compound-active:not(.cc-open-terminal) .terminal-container.split {
+            display: none !important;
+        }
+        .workspace.child-compound-active .terminal-container.split .split-resizer { display: none !important; }
+        .workspace.child-compound-active .terminal-panel .child-rail-left { display: none !important; }
+        .workspace.child-compound-active.editor-sharing #terminal-container,
+        .workspace.child-compound-active.sibling-sharing[data-sibling-kind="editor"] #terminal-container,
+        .workspace.child-compound-active.sibling-sharing[data-sibling-kind="typst"] #terminal-container {
+            display: block;
+            flex: 1 1 auto !important;
+            min-width: 0 !important;
+        }
+        .workspace.child-compound-active #typstPanel {
+            margin: 0 !important;
+            border: 0 !important;
+        }
+        .workspace.child-compound-active #phantomLayout:not([hidden]) {
+            position: absolute;
+            inset: 0;
+            z-index: 25;
+        }
         /* Horizontal child session strips, one per level of the active path. */
         /* No top horizontal child tabs: the arena itself shows the parent and
            its siblings. The same strips are available as a TREE MAP overlay on
@@ -2146,8 +2223,8 @@
             opacity: 0;
             transition: opacity 0.15s ease;
         }
-        .workspace-body > *:hover > .pane-fold-handle,
-        .workspace-body > .pane-fold-handle:hover { opacity: 1; }
+        .center-panels > *:hover > .pane-fold-handle,
+        .center-panels > .pane-fold-handle:hover { opacity: 1; }
         .pane-fold-handle.right-edge { left: auto; right: 0; border-radius: 6px 0 0 6px; border-left: 1px solid rgba(255,255,255,0.16); border-right: none; }
         #terminal-container, #typstPanel, #browserPanel, #pdfPanel, .world-panel,
         #fileTreePanel, #thinkingPanel, #workspacePanel { position: relative; }
@@ -3197,6 +3274,13 @@
             <div id="childTabs" class="child-tabs"></div>
             <div class="workspace-body">
                 <div id="siblingFoldRail" class="sibling-fold-rail" hidden aria-label="Folded panes"></div>
+                <!-- Center stage: parent-frame center. When active is a child
+                     compound session (sibling group), this frame is inset
+                     between the parent frame's left/right rails and carries
+                     its own child rails. -->
+                <div id="centerFrame" class="center-frame">
+                <div id="childCompoundRailLeft" class="child-compound-rail child-compound-rail-left" hidden aria-label="Child sibling panes"></div>
+                <div id="centerPanels" class="center-panels">
                 <aside id="fileTreePanel" class="file-tree-panel" hidden aria-label="File tree">
                     <div class="file-tree-header">
                         <div class="file-tree-title">
@@ -3250,6 +3334,9 @@
 
                 <!-- Activity rail — the per-session agent conversation. -->
                 <div id="phantomLayout" class="phantom-layout" hidden aria-label="Folded center panes"></div>
+                </div><!-- /centerPanels -->
+                <div id="childCompoundRailRight" class="child-compound-rail child-compound-rail-right" hidden aria-label="Child shared panels"></div>
+                </div><!-- /centerFrame -->
                 <div id="chatResizer" title="Drag to resize the chat pane (double-click resets)"></div>
 
                 <div class="thinking-panel" id="thinkingPanel">
@@ -6170,13 +6257,20 @@
         function syncPhantomLayout() {
             const el = document.getElementById('phantomLayout');
             if (!el) return;
-            const anyCenterVisible = terminalCenterVisible() || FOLDABLE_CENTER_PANES.some(d => {
-                if (d.kind === 'terminal') return false; // per-panel check above
-                const panel = document.querySelector(d.sel);
-                return visibleEl(panel);
-            });
+            const cc = (typeof childCompoundState === 'function') ? childCompoundState() : null;
+            const anyCenterVisible = cc
+                ? cc.siblings.some(e => {
+                    const fk = _childEntryFoldKey(e);
+                    if (fk && foldedPanes.has(fk)) return false;
+                    return true;
+                })
+                : (terminalCenterVisible() || FOLDABLE_CENTER_PANES.some(d => {
+                    if (d.kind === 'terminal') return false; // per-panel check above
+                    const panel = document.querySelector(d.sel);
+                    return visibleEl(panel);
+                }));
             const emptyContainer = document.documentElement.dataset.emptyContainer === '1';
-            const show = !anyCenterVisible && (foldedPanes.size > 0 || emptyContainer);
+            const show = !anyCenterVisible && (foldedPanes.size > 0 || emptyContainer || !!cc);
             el.hidden = !show;
             const wsEl = document.querySelector('.workspace');
             wsEl && wsEl.classList.toggle('phantom-active', show);
@@ -6213,15 +6307,19 @@
                 if (e.sid) seenSid.add(e.sid);
                 boxes.push(e);
             };
-            const hostEntry = hostId ? entries.find(e => e.sid === hostId) : null;
-            if (hostEntry) pushEntry(hostEntry);
-            for (const e of entries) if (hostId && e.parent === hostId) pushEntry(e);
-            if (!boxes.length && typeof currentEntry === 'function') {
-                const cur = currentEntry(entries);
-                if (cur) {
-                    pushEntry(cur);
-                    for (const e of entries)
-                        if (e !== cur && (e.parent || null) === (cur.parent || null)) pushEntry(e);
+            if (cc) {
+                for (const e of cc.siblings) pushEntry(e);
+            } else {
+                const hostEntry = hostId ? entries.find(e => e.sid === hostId) : null;
+                if (hostEntry) pushEntry(hostEntry);
+                for (const e of entries) if (hostId && e.parent === hostId) pushEntry(e);
+                if (!boxes.length && typeof currentEntry === 'function') {
+                    const cur = currentEntry(entries);
+                    if (cur) {
+                        pushEntry(cur);
+                        for (const e of entries)
+                            if (e !== cur && (e.parent || null) === (cur.parent || null)) pushEntry(e);
+                    }
                 }
             }
             const coveredKinds = new Set(boxes.map(e => siblingKindOf(e.info || e)));
@@ -6286,6 +6384,181 @@
             });
             el.appendChild(addBox);
         }
+        // ---- child compound session (nested sibling group) ------------------
+        // A child compound session is a session WITH SIBLINGS: the group of
+        // child sessions sharing a parent session (or the parent's own child
+        // sibling group). It is rendered INSET between the parent frame's
+        // right and left rails, with its own rails and phantom.
+        function _childEntryKind(e) {
+            if (!e) return '';
+            if (e.kind === 'terminal' || e.kind === 'split') return 'terminal';
+            const info = e.info || {};
+            const url = String(info.url || '');
+            const ik = String(info.kind || '');
+            if (ik === 'typst' || ik === 'editor' || url.startsWith('typst:') || url.startsWith('editor:')) return 'editor';
+            if (e.kind === 'browser') return siblingKindOf(info);
+            if (e.kind === 'chat') return 'chat';
+            return e.kind || 'browser';
+        }
+        function _childEntryFoldKey(e) {
+            if (!e) return '';
+            if (e.kind === 'terminal' || e.kind === 'split')
+                return e.xterm ? terminalFoldKey(e.xterm) : '';
+            const k = _childEntryKind(e);
+            return (k === 'editor' || k === 'typst') ? 'editor' : (k || '');
+        }
+        function _childKindLabel(k) {
+            return ({
+                terminal: 'TERMINAL', editor: 'EDITOR', typst: 'EDITOR',
+                browser: 'BROWSER', pdf: 'PDF', world: 'WORLD',
+                filetree: 'FILE TREE', chat: 'CHAT'
+            }[k] || String(k || 'session').toUpperCase());
+        }
+        function childCompoundState() {
+            const all = (typeof tabEntries === 'function') ? tabEntries() : [];
+            if (!all.length) return null;
+            const cur = (typeof currentEntry === 'function') ? currentEntry(all) : null;
+            if (!cur) return null;
+            const compoundId = String(window.__compoundId || '');
+            const emptyId = String(window.__emptyId || '');
+            const isSessParent = pid => {
+                if (!pid || pid === compoundId || pid === emptyId) return false;
+                return all.some(e => e.sid && String(e.sid) === pid &&
+                    e.kind !== 'compound' && e.kind !== 'empty');
+            };
+            const kidsOf = pid => all.filter(e => e && e.parent &&
+                String(e.parent) === pid && e.kind !== 'compound' && e.kind !== 'empty');
+            let parentId = cur.parent ? String(cur.parent) : '';
+            if (isSessParent(parentId)) {
+                const parentEntry = all.find(e => e.sid && String(e.sid) === parentId &&
+                    e.kind !== 'compound' && e.kind !== 'empty');
+                const sibs = kidsOf(parentId);
+                if (parentEntry && sibs.length >= 2)
+                    return { parent: parentEntry, parentId, siblings: sibs, active: cur };
+                return null;
+            }
+            // Active node may be the PARENT session itself while its child
+            // sibling group exists: show the child compound frame in the
+            // parent's center too (parent pane folded behind its rail).
+            if (cur.sid) {
+                const kids = kidsOf(String(cur.sid));
+                if (kids.length >= 2) {
+                    const act = (activeSplitId && kids.find(e => e.sid === activeSplitId)) ||
+                                kids[kids.length - 1];
+                    return { parent: cur, parentId: String(cur.sid),
+                             siblings: kids, active: act || cur };
+                }
+            }
+            return null;
+        }
+        let _ccSyncBusy = false;
+        function syncChildCompoundFrame() {
+            if (_ccSyncBusy) return;
+            _ccSyncBusy = true;
+            try {
+                const st = childCompoundState();
+                window.__childCompoundState = st;
+                const wsEl = document.querySelector('.workspace');
+                wsEl && wsEl.classList.toggle('child-compound-active', !!st);
+                window.__ccOpenKids = 0;
+                const leftRail = document.getElementById('childCompoundRailLeft');
+                const rightRail = document.getElementById('childCompoundRailRight');
+                if (!leftRail || !rightRail) return;
+                if (!st) {
+                    leftRail.hidden = true;
+                    rightRail.hidden = true;
+                    leftRail.textContent = '';
+                    rightRail.textContent = '';
+                    wsEl && wsEl.classList.remove('cc-open-terminal');
+                    return;
+                }
+                leftRail.hidden = false;
+                rightRail.hidden = false;
+                leftRail.textContent = '';
+                rightRail.textContent = '';
+                for (const e of st.siblings) {
+                    const kind = _childEntryKind(e);
+                    const fk = _childEntryFoldKey(e);
+                    const folded = !!(fk && foldedPanes.has(fk));
+                    const b = document.createElement('button');
+                    b.type = 'button';
+                    b.className = 'sibling-fold-seg' + (folded ? ' folded' : ' open');
+                    b.dataset.foldKey = fk || '';
+                    const ic = document.createElement('span');
+                    ic.className = 'fold-seg-icon';
+                    ic.textContent = railGlyph(kind === 'editor' ? 'editor' : kind);
+                    b.appendChild(ic);
+                    const lb = document.createElement('span');
+                    lb.className = 'fold-seg-label';
+                    lb.textContent = _childKindLabel(kind);
+                    b.appendChild(lb);
+                    b.title = (e.name || _childKindLabel(kind)) +
+                        (folded ? ' — folded, click to open' : ' — open, click to fold');
+                    b.setAttribute('aria-pressed', folded ? 'false' : 'true');
+                    b.addEventListener('click', ev => {
+                        ev.stopPropagation();
+                        if (!fk) return;
+                        if (foldedPanes.has(fk)) {
+                            setPaneFolded(fk, false);
+                            try { if (typeof activateEntry === 'function') activateEntry(e); } catch (_) {}
+                        } else {
+                            setPaneFolded(fk, true);
+                        }
+                    });
+                    leftRail.appendChild(b);
+                }
+                // Child frame right rail mirrors shared-panel toggles.
+                const shared = [
+                    { kind: 'workspace', glyph: '{ }', label: 'WORKSPACE',
+                      isOpen: () => { const p = document.getElementById('workspacePanel'); return !!(p && !p.classList.contains('closed')); },
+                      toggle: open => { if (window.flootyWorkspaceSetOpen) window.flootyWorkspaceSetOpen(open, true, true); } },
+                    { kind: 'chat', glyph: '[ ]', label: 'CHAT',
+                      isOpen: () => { const p = document.getElementById('thinkingPanel'); return !!(p && !p.classList.contains('closed')); },
+                      toggle: open => { if (window.flootyChatSetOpen) window.flootyChatSetOpen(open); } },
+                ];
+                for (const d of shared) {
+                    const open = d.isOpen();
+                    const b = document.createElement('button');
+                    b.type = 'button';
+                    b.className = 'sibling-fold-seg' + (open ? ' open' : ' folded');
+                    const ic = document.createElement('span');
+                    ic.className = 'fold-seg-icon';
+                    ic.textContent = d.glyph;
+                    b.appendChild(ic);
+                    const lb = document.createElement('span');
+                    lb.className = 'fold-seg-label';
+                    lb.textContent = d.label;
+                    b.appendChild(lb);
+                    b.title = (open ? 'Fold ' : 'Open ') + d.label.toLowerCase();
+                    b.setAttribute('aria-pressed', open ? 'true' : 'false');
+                    b.addEventListener('click', ev => {
+                        ev.stopPropagation();
+                        d.toggle(!d.isOpen());
+                        try { syncChildCompoundFrame(); } catch (_) {}
+                    });
+                    rightRail.appendChild(b);
+                }
+                // Size the child terminal grid to the unfolded child siblings
+                // (folded children are display:none inside the child frame).
+                try {
+                    const tc = document.getElementById('terminal-container');
+                    if (tc && tc.classList.contains('split')) {
+                        const openKids = st.siblings.filter(e =>
+                            (e.kind === 'terminal' || e.kind === 'split') && e.xterm &&
+                            !foldedPanes.has(terminalFoldKey(e.xterm))).length;
+                        window.__ccOpenKids = openKids;
+                        wsEl && wsEl.classList.toggle('cc-open-terminal', openKids > 0);
+                        tc.style.gridTemplateRows = openKids > 1 ? '1fr 1fr' : '1fr';
+                    } else {
+                        wsEl && wsEl.classList.remove('cc-open-terminal');
+                    }
+                } catch (_) {}
+            } finally {
+                _ccSyncBusy = false;
+            }
+        }
+        window.__syncChildCompoundFrame = syncChildCompoundFrame;
+
         function syncSiblingFoldRail() {
             const rail = document.getElementById('terminal-tabs');
             if (!rail) return;
@@ -6371,6 +6644,7 @@
                            () => toggleKey(d.kind, f));
                 }
             }
+            try { syncChildCompoundFrame(); } catch (_) {}
             syncPhantomLayout();
         }
         // Toggle ONE pane (no exclusivity): unfolded -> folded, folded -> open.
@@ -10206,6 +10480,7 @@
                     rail.setAttribute('aria-pressed', open ? 'true' : 'false');
                     rail.title = open ? 'Fold workspace' : 'Open workspace';
                 }
+                try { window.__syncChildCompoundFrame && window.__syncChildCompoundFrame(); } catch (_) {}
                 if (open && refreshOnOpen && !wasOpen) refresh();
             };
             // Expose the toggle so non-IIFE code (session activation) can drive it.
@@ -10723,6 +10998,7 @@
                 rail.classList.toggle('folded', !open);
                 rail.setAttribute('aria-pressed', open ? 'true' : 'false');
                 rail.title = open ? 'Fold chat' : 'Open chat';
+                try { window.__syncChildCompoundFrame && window.__syncChildCompoundFrame(); } catch (_) {}
                 try { localStorage.setItem('flooty.chat.collapsed', String(!open)); } catch (_) {}
             };
             window.flootyChatSetOpen = setOpen;
