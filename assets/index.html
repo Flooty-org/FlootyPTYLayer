@@ -5070,14 +5070,7 @@
             captureAssistDraft();
             // Open the workspace panel without making tab activation wait for
             // a workspace scan/refresh. The refresh runs after the pane is live.
-            setTimeout(() => {
-                try {
-                    if (window.flootyWorkspaceSetOpen) {
-                        const open = !(window.flootyWorkspaceIsCollapsed && window.flootyWorkspaceIsCollapsed());
-                        window.flootyWorkspaceSetOpen(open, false, false);
-                    }
-                } catch (e) {}
-            }, 0);
+            setTimeout(preserveWorkspaceOpenOnActivation, 0);
             // Editor preservation: switching to a terminal must NEVER
             // deactivate/unmount the editor (that hid its layer section and
             // cleared the current tab/session association, so a later
@@ -7524,16 +7517,23 @@
             if (typstPanel) typstPanel.hidden = true;
         }
 
+        // Activating another pane must never collapse an already-open
+        // workspace panel; it only reopens it when the user prefers it open.
+        function preserveWorkspaceOpenOnActivation() {
+            try {
+                if (!window.flootyWorkspaceSetOpen) return;
+                const panel = document.getElementById('workspacePanel');
+                const currentlyOpen = !!(panel && !panel.classList.contains('closed'));
+                const wantOpen = currentlyOpen ||
+                    !(window.flootyWorkspaceIsCollapsed && window.flootyWorkspaceIsCollapsed());
+                window.flootyWorkspaceSetOpen(wantOpen, false, false);
+            } catch (_) {}
+        }
         function activateTypstPane(id) {
             const info = browserTabs[id];
             if (!info) return;
             maybeHideWorldForSession(id);
-            try {
-                if (window.flootyWorkspaceSetOpen) {
-                    const open = !(window.flootyWorkspaceIsCollapsed && window.flootyWorkspaceIsCollapsed());
-                    window.flootyWorkspaceSetOpen(open, false, false);
-                }
-            } catch (e) {}
+            preserveWorkspaceOpenOnActivation();
             captureAssistDraft();
             // A generic editor spawned UNDER a terminal session is an interface
             // of that terminal compound: keep the terminal, chat rail and
@@ -7672,12 +7672,7 @@
             const info = browserTabs[id];
             if (!info) return;
             maybeHideWorldForSession(id);
-            try {
-                if (window.flootyWorkspaceSetOpen) {
-                    const open = !(window.flootyWorkspaceIsCollapsed && window.flootyWorkspaceIsCollapsed());
-                    window.flootyWorkspaceSetOpen(open, false, false);
-                }
-            } catch (e) {}
+            preserveWorkspaceOpenOnActivation();
             captureAssistDraft();
             const hostSurface = findSurfaceHost(info);
             const sharedSibling = !!hostSurface;
@@ -11976,6 +11971,42 @@
             if (obs) obs.observe(host, { subtree: true, childList: true, characterData: true });
             setTimeout(() => { if (el.parentNode) el.remove(); obs && obs.disconnect(); }, 30000);
         }
+        // Spawn context for a new sibling in the SAME compound as the active
+        // node (e.g. markdown preview browser from an editor).
+        function sameCompoundSpawnContext() {
+            let pid = '';
+            try {
+                const entry = currentEntry(tabEntries());
+                pid = entry && entry.parent ? String(entry.parent) : '';
+            } catch (_) {}
+            if (!pid) {
+                const st = window.__childCompoundState;
+                if (st && st.parentId) pid = String(st.parentId);
+                else if (window.__compoundId) pid = String(window.__compoundId);
+            }
+            return { parent_id: pid, relation: 'sibling' };
+        }
+        // Spawn context for a file opened FROM the workspace panel: attach
+        // the new editor/browser to the node that owns that workspace panel,
+        // never to whichever session happens to be active elsewhere.
+        function workspaceSpawnContext() {
+            const st = window.__childCompoundState;
+            if (st) {
+                const owner = window.__ccPanelOwner ? window.__ccPanelOwner('workspace') : 'parent';
+                if (owner === 'child') {
+                    const cid = (window.__childFrameContext && window.__childFrameContext.compound) ||
+                        window.__childFrameCompoundId || '';
+                    if (cid) return { parent_id: String(cid), relation: 'sibling' };
+                    return { parent_id: String(st.parentId || ''), relation: 'sibling' };
+                }
+                if (window.__compoundId)
+                    return { parent_id: String(window.__compoundId), relation: 'sibling' };
+            }
+            const ctx = sameCompoundSpawnContext();
+            if (!ctx.parent_id && window.__compoundId)
+                ctx.parent_id = String(window.__compoundId);
+            return ctx;
+        }
         function openMarkdownPreview(content, path, parentId) {
             let body = '';
             try { body = renderMarkdown(String(content || '')); } catch (_) { body = '<pre>' + fileTreeEsc(String(content || '')) + '</pre>'; }
@@ -11986,15 +12017,19 @@
                 body + '</body></html>';
             const url = 'data:text/html;charset=utf-8,' + encodeURIComponent(html);
             const name = String(path || '').split(/[\\/]/).pop() || 'Markdown';
+            const ctx = parentId && String(parentId)
+                ? { parent_id: String(parentId), relation: 'sibling' }
+                : sameCompoundSpawnContext();
             callJulia('flootyNewBrowserSession', JSON.stringify({
-                parent_id: parentId || '', url, name
+                parent_id: ctx.parent_id, url, name, relation: ctx.relation
             })).catch(() => null);
         }
 
         async function openWorkspaceFile(path, folderId) {
             if (!path) return;
             const cleanPath = String(path);
-            const wsRel = window.__childCompoundState ? 'sibling' : '';
+            const wsCtx = workspaceSpawnContext();
+            const wsRel = wsCtx.relation;
             if (/\.pdf$/i.test(cleanPath)) {
                 showPdfLoading(cleanPath);
                 const activePdf = activeBrowserId && browserTabs[activeBrowserId] &&
@@ -12003,19 +12038,15 @@
                     await callJulia('flootyPdfLoadPath', JSON.stringify({ session_id: activePdf, path: cleanPath })).catch(() => null);
                     return;
                 }
-                const entry = currentEntry(tabEntries());
-                const parentId = entry && entry.parent ? String(entry.parent) : '';
                 await callJulia('flootyNewPdfSession', JSON.stringify({
-                    parent_id: parentId, path: cleanPath, name: cleanPath.split('/').pop(),
+                    parent_id: wsCtx.parent_id, path: cleanPath, name: cleanPath.split('/').pop(),
                     relation: wsRel
                 })).catch(() => null);
                 return;
             }
             if (/\.typ$/i.test(cleanPath) && !window.currentEditorSessionId && !window.__lastEditorSessionId) {
-                const entry = currentEntry(tabEntries());
-                const parentId = entry && entry.parent ? String(entry.parent) : '';
                 await callJulia('flootyNewTypstSession', JSON.stringify({
-                    parent_id: parentId, path: cleanPath, name: 'Typst',
+                    parent_id: wsCtx.parent_id, path: cleanPath, name: 'Typst',
                     relation: wsRel
                 })).catch(() => null);
                 return;
@@ -12030,18 +12061,29 @@
                 console.warn('Could not read', path, result && result.error);
                 return;
             }
-            const entry = currentEntry(tabEntries());
-            const entryParent = entry && entry.parent ? String(entry.parent) : '';
-            const parentId = entryParent || String(treeId || '');
+            // Reuse the live editor only when it belongs to the SAME tree
+            // node/compound as the workspace panel that opened the file;
+            // otherwise spawn a new editor in the workspace's own compound.
+            let editorSameOwner = !sessionId;
+            if (sessionId) {
+                const _etid = window.currentTypstTabId || findLastEditorTabId();
+                const _einfo = _etid ? browserTabs[_etid] : null;
+                const _st = window.__childCompoundState;
+                const _owner = window.__ccPanelOwner ? window.__ccPanelOwner('workspace') : 'parent';
+                const _expectedParent = (_st && _owner === 'child')
+                    ? String(_st.parentId || '') : String(window.__compoundId || '');
+                if (_einfo && _expectedParent)
+                    editorSameOwner = String(_einfo.parent || '') === _expectedParent;
+            }
             // Markdown opens in the EDITOR by default (languageForPath maps it
             // to the markdown grammar). Browser preview is opt-in via the eye
             // button on the editor tab (openMarkdownPreview, editor.mjs).
-            if (!sessionId) {
+            if (!sessionId || !editorSameOwner) {
                 const name = cleanPath.split(/[\\/]/).pop() || 'Editor';
                 const openedPath = result.path ? String(result.path) : cleanPath;
                 const content = String(result.content || '');
                 await callJulia('flootyNewEditorSession', JSON.stringify({
-                    parent_id: parentId, path: openedPath, name, content,
+                    parent_id: wsCtx.parent_id, path: openedPath, name, content,
                     relation: wsRel
                 })).catch(() => null);
                 return;
