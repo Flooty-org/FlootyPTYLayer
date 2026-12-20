@@ -3287,6 +3287,7 @@ const _dragActive = Ref(false)
 const _dragStartMouse = Ref{NTuple{2, Float64}}((0.0, 0.0))
 const _dragStartOrigin = Ref{NTuple{2, Float64}}((0.0, 0.0))
 
+@static if Sys.isapple()
 function _flootyDragSendEvent(_self::Ptr{Cvoid}, _cmd::Ptr{Cvoid}, ev::Ptr{Cvoid})
     win = _dragWindow[]
     proceed = true
@@ -3350,6 +3351,9 @@ function _flootyDragSendEvent(_self::Ptr{Cvoid}, _cmd::Ptr{Cvoid}, ev::Ptr{Cvoid
                                _self, _cmd, ev)
     end
     return nothing
+end
+else
+_flootyDragSendEvent(_self::Ptr{Cvoid}, _cmd::Ptr{Cvoid}, ev::Ptr{Cvoid}) = nothing
 end
 
 
